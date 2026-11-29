@@ -1,6 +1,7 @@
 
 #!/usr/bin/env python3
 
+import os
 import re
 from pathlib import Path
 import sys
@@ -147,6 +148,149 @@ check(
     (ROOT / "docker-compose.build.yml").is_file(),
     "docker-compose.build.yml provides the local-build override (F-14)"
 )
+
+# ══ F-13: consistency checks between docs, compose, template and code ══
+# These exist because the earlier, shorter version of this file kept passing
+# while the README described a variable that does not exist (F-11) and
+# SECURITY.md linked to a section that was gone (F-06). Each check below is
+# keyed on what actually drifted, not on prose that merely looks right.
+
+def _strip_comments(text):
+    # `# SIMPLEX_FOO` in a YAML/shell comment is documentation, not use.
+    return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+
+# ── Version pin: compose comment, Unraid tag, README and CHANGELOG agree ──
+pinned = re.search(r"by digest to the (v\d+\.\d+\.\d+) release", compose)
+check(pinned is not None, "Compose comment names the pinned release version (F-13)")
+if pinned:
+    ver = pinned.group(1)
+    tmpl_repo = re.search(r"<Repository>([^<]+)</Repository>", unraid_template)
+    check(
+        tmpl_repo is not None and tmpl_repo.group(1).endswith(":" + ver),
+        f"Unraid template Repository pins the same release as compose ({ver}) (F-13)"
+    )
+    check(ver in readme, f"README mentions the pinned release {ver} (F-13)")
+    check(
+        re.search(rf"^## \[{re.escape(ver)}\]\s*[-—–]\s*\d{{4}}-\d{{2}}-\d{{2}}", changelog, re.M),
+        f"CHANGELOG has a dated entry for the pinned release {ver} (F-13)"
+    )
+
+# ── One digest, everywhere it appears ──
+digest_re = re.compile(r"sha256:([0-9a-f]{64})")
+digests = set(digest_re.findall(compose)) | set(digest_re.findall(readme)) \
+    | set(digest_re.findall(unraid_template))
+check(len(digests) == 1, f"Exactly one image digest across compose/README/template (found {len(digests)}) (F-13)")
+
+tmpl_live_repo = re.search(r"<Repository>([^<]+)</Repository>", unraid_template)
+check(
+    tmpl_live_repo is not None and ":latest" not in tmpl_live_repo.group(1),
+    "Unraid template Repository does not float on :latest (F-13)"
+)
+
+# ── Documented variables, matched as EXACT tokens ──
+# A substring test says "SIMPLEX_BOT_COMMAND" is present because
+# "SIMPLEX_BOT_COMMANDS" contains it, which is how F-11 went unnoticed.
+code_tokens = set(re.findall(r"[A-Z_][A-Z0-9_]*", dockerfile + "\n" + entrypoint))
+var_row = re.compile(r"^\|\s*`((?:SIMPLEX_[A-Z0-9_]+)|PUID|PGID|TZ)`\s*\|", re.M)
+for name, text in (("README.md", readme), ("README.fr.md", (ROOT / "README.fr.md").read_text())):
+    doc_vars = set(var_row.findall(text))
+    missing = sorted(v for v in doc_vars if v not in code_tokens)
+    check(not missing, f"{name}: every documented variable exists in the code (missing: {missing or 'none'}) (F-13)")
+compose_vars = set(re.findall(r"^\s{6}([A-Z][A-Z0-9_]+):", _strip_comments(compose), re.M))
+missing = sorted(v for v in compose_vars if v not in code_tokens)
+check(not missing, f"every variable set in docker-compose.yml is read by the code (missing: {missing or 'none'}) (F-13)")
+
+# ── SECURITY.md exists and documents a private reporting path ──
+security_path = ROOT / "SECURITY.md"
+check(security_path.is_file(), "SECURITY.md exists (F-13)")
+if security_path.is_file():
+    check("Report a vulnerability" in security_path.read_text(), "SECURITY.md documents a private reporting path (F-13)")
+
+# ── No live pointer to the upstream namespace outside history files ──
+# The README may say "fork of libre-7/simplex-bridge" (true lineage); what is
+# wrong is a link into the upstream's registry, issues, raw files or docs.
+upstream_ref = re.compile(r"ghcr\.io/libre-7|(?:raw\.githubusercontent\.com|github\.com)/libre-7/simplex-bridge[/#]")
+for rel in ("README.md", "README.fr.md", "SECURITY.md", "Dockerfile", "ca_profile.xml",
+            "docker-compose.yml", "docker-compose.build.yml", "install-websockets.sh", "entrypoint.sh"):
+    f = ROOT / rel
+    if f.is_file():
+        check(not upstream_ref.search(f.read_text()), f"{rel}: no live link into the libre-7 namespace (F-13)")
+check(not upstream_ref.search(template_live), "Unraid template: no live link into the libre-7 namespace (F-13)")
+for path, text in all_workflows.items():
+    check(not upstream_ref.search(text), f"{path.name}: no live link into the libre-7 namespace (F-13)")
+
+# ── Markdown link integrity: relative targets and #anchors must resolve ──
+def _slug(heading):
+    h = re.sub(r"`", "", heading.strip().lower())
+    h = re.sub(r"[^\w\s-]", "", h)
+    return re.sub(r"\s", "-", h)
+
+def _anchors(md_text):
+    out, in_fence = set(), False
+    for line in md_text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and re.match(r"#{1,6}\s", line):
+            out.add(_slug(re.sub(r"^#{1,6}\s+", "", line)))
+    return out
+
+md_files = [ROOT / n for n in ("README.md", "README.fr.md", "SECURITY.md", "CHANGELOG.md", "AGENTS.md")]
+md_files += sorted((ROOT / "docs").glob("*.md")) if (ROOT / "docs").is_dir() else []
+for md in md_files:
+    if not md.is_file():
+        continue
+    body = re.sub(r"```.*?```", "", md.read_text(), flags=re.S)
+    bad = []
+    for target in re.findall(r"\]\(([^)\s]+)\)", body):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target):
+            continue                       # http(s):, mailto:, …
+        path_part, _, frag = target.partition("#")
+        dest = (md.parent / path_part) if path_part else md
+        if not dest.exists():
+            bad.append(target)
+        elif frag and dest.suffix == ".md" and _slug(frag) not in _anchors(dest.read_text()):
+            bad.append(target)
+    check(not bad, f"{md.relative_to(ROOT)}: all relative links and anchors resolve (broken: {bad or 'none'}) (F-13)")
+
+# ── Every workflow is valid YAML, not just the one that publishes ──
+try:
+    import yaml
+except ImportError:
+    yaml = None
+    print("SKIP: PyYAML not installed, workflow YAML validity not checked")
+if yaml:
+    for path, text in all_workflows.items():
+        try:
+            doc = yaml.safe_load(text)
+            ok = isinstance(doc, dict) and ("jobs" in doc)
+        except yaml.YAMLError:
+            ok = False
+        check(ok, f"{path.name} parses as a workflow with jobs (F-13)")
+
+# ── The pinned digest must be what the pinned tag resolves to in GHCR ──
+# Hand-copied digests drift: a rebuild changes the index digest. Skipped (not
+# failed) when offline. CHECK_DOCS_REGISTRY_DIGEST is a test-only hook so the
+# mismatch path can be exercised without network access.
+if pinned and len(digests) == 1:
+    want = "sha256:" + next(iter(digests))
+    remote = os.environ.get("CHECK_DOCS_REGISTRY_DIGEST", "")
+    if not remote and "--no-network" not in sys.argv:
+        try:
+            import json, urllib.request as ur
+            tok = json.load(ur.urlopen(
+                "https://ghcr.io/token?scope=repository:mx10-ac2n/simplex-bridge:pull&service=ghcr.io",
+                timeout=15))["token"]
+            req = ur.Request(
+                f"https://ghcr.io/v2/mx10-ac2n/simplex-bridge/manifests/{pinned.group(1)}",
+                method="HEAD",
+                headers={"Authorization": "Bearer " + tok, "Accept": ",".join((
+                    "application/vnd.oci.image.index.v1+json",
+                    "application/vnd.docker.distribution.manifest.list.v2+json"))})
+            remote = ur.urlopen(req, timeout=15).headers.get("Docker-Content-Digest", "")
+        except Exception as exc:                      # offline, rate-limited, …
+            print(f"SKIP: registry digest check ({type(exc).__name__})")
+    if remote:
+        check(remote == want, f"Pinned digest is what GHCR resolves {pinned.group(1)} to (F-13)")
 
 if errors:
     print(f"\n{len(errors)} check(s) failed.")

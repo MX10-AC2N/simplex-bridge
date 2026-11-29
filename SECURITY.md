@@ -14,7 +14,7 @@ Please include:
 - What the issue is, and which component it affects (image, entrypoint,
   `healthcheck.py`, `install-websockets.sh`, or CI)
 - The image tag or commit you tested (`docker buildx imagetools inspect
-  ghcr.io/libre-7/simplex-bridge:<tag>`)
+  ghcr.io/mx10-ac2n/simplex-bridge:<tag>`)
 - Steps to reproduce, and the impact you believe it has
 - Any proof-of-concept output you are willing to share
 
@@ -41,10 +41,13 @@ Understanding that is the most important part of using it safely.
 - **Keep the default.** Use host networking and leave `SIMPLEX_SOCAT_PORT` empty.
   Both the bridge and Hermes Agent must share loopback for this to work.
 - **Never expose the port directly to an untrusted network.** If a remote client
-  must connect, put an authenticating reverse proxy in front of it. The README's
+  must connect, restrict the socat port at the host firewall and/or put an
+  authenticating reverse proxy in front of it. The README's
   [Securing the socat port](README.md#securing-the-socat-port) section gives
-  working nginx basic-auth and firewall-allowlist recipes — and notes that Basic
-  auth over plain HTTP is base64, not encryption, so terminate TLS in front.
+  a firewall-allowlist recipe, a loopback-only publish for bridge networking and
+  an nginx basic-auth recipe. Note that under host networking socat listens on
+  every host interface and `-p 127.0.0.1:...` does not apply, and that Basic auth
+  over plain HTTP is base64, not encryption, so terminate TLS in front.
 - **Verify what you are pulling.** Prefer a `sha-<commit>` tag or a
   `@sha256:` digest. The `latest` tag moves with `main`.
 - **Understand the bundled components.** The image redistributes `simplex-chat`

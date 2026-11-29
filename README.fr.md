@@ -245,6 +245,75 @@ N'activez cette fonctionnalité que sur des réseaux de confiance.
 
 N'exposez jamais l'API WebSocket directement sur Internet.
 
+### Sécuriser le port socat
+
+La configuration par défaut n'a besoin de rien de tout cela : laissez
+`SIMPLEX_SOCAT_PORT` non défini et les clients du même hôte joignent
+`ws://127.0.0.1:5225` directement.
+
+Si vous activez socat, sachez sur quoi il écoute. Le pont lance
+`socat TCP-LISTEN:<port>` sans adresse de bind : il écoute sur **toutes les
+interfaces**. Sous `network_mode: host` (défaut de `docker-compose.yml`), cela
+signifie toutes les interfaces de l'hôte, et Docker ignore `ports:` / `-p` en
+mode hôte : `-p 127.0.0.1:...` ne peut donc rien restreindre. Utilisez l'une des
+options ci-dessous. Ces recettes sont adaptées du projet amont, qui les avait
+vérifiées sur une image v1.0.1 en réseau bridge ; elles n'ont **pas** été
+rejouées sur cette image, validez chacune avec la sonde `curl` indiquée.
+
+**Option A : liste d'autorisation par pare-feu de l'hôte (réseau hôte).** Filtrez
+sur la chaîne `INPUT`. La chaîne `DOCKER-USER` ne voit que le trafic transféré,
+qu'un conteneur en réseau hôte ne produit jamais.
+
+```bash
+# Rejeter le port socat (ici 5226) pour tout sauf le LAN et la boucle locale
+sudo iptables -I INPUT -p tcp --dport 5226 ! -i lo ! -s 192.168.1.0/24 -j DROP
+
+# Depuis une adresse hors liste, ceci doit échouer ou expirer :
+curl -i -m 5 -H "Upgrade: websocket" -H "Connection: Upgrade" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
+  http://<ip-hote>:5226/
+```
+
+**Option B : publication sur la boucle locale (réseau bridge, sans mode hôte).**
+Sans `network_mode: host`, publier sur `127.0.0.1` rend le port inaccessible
+depuis les autres machines. Conservez les options `cap_drop`, `cap_add` et
+`no-new-privileges` de `docker-compose.yml`.
+
+```bash
+docker run -d --name simplex-bridge \
+  -p 127.0.0.1:5226:5226 -e SIMPLEX_SOCAT_PORT=5226 \
+  ghcr.io/mx10-ac2n/simplex-bridge:<tag>
+```
+
+**Option C : reverse proxy authentifiant.** Placez nginx avec authentification
+HTTP Basic devant, sur un autre port, et bloquez quand même le port socat depuis
+le réseau avec l'option A (sinon les clients peuvent contourner le proxy et
+joindre socat directement). Basic sur HTTP clair est du base64, pas du
+chiffrement : terminez le TLS devant.
+
+```bash
+printf 'botuser:%s\n' "$(openssl passwd -apr1 'CHANGE-ME')" > .htpasswd
+```
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+server {
+  listen 8080;
+  location / {
+    auth_basic "SimpleX Bot";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+    proxy_pass http://127.0.0.1:5226;   # le port socat ; à adapter hors réseau hôte
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 3600s;           # socket de bot longue durée
+  }
+}
+```
+
+Sans identifiants, le proxy doit répondre `401` :
+`curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/`.
+
 ### Commandes bot
 
 Vous pouvez exposer un menu de commandes aux utilisateurs :

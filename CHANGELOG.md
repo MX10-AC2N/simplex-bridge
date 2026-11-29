@@ -7,6 +7,26 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ### Fixed
 
+- **F-06**: `SECURITY.md` linked to `README.md#securing-the-socat-port`, a
+  section that no longer existed, and told readers to run
+  `docker buildx imagetools inspect` against the upstream image
+  (`ghcr.io/libre-7/...`). The README now has a "Securing the socat port"
+  section (EN and FR) written for how this fork actually runs: under
+  `network_mode: host` socat listens on every host interface and `-p
+  127.0.0.1:...` is ignored, so the recipes are a host `INPUT` firewall
+  allowlist, a loopback-only publish for bridge networking, and an nginx
+  basic-auth proxy in front. They are adapted from upstream and have not been
+  re-run against this image. `SECURITY.md` now points to that section and to
+  this fork's image.
+- **F-13**: `tests/check-docs.py` only had ten assertions, which all passed
+  with a README that was wrong. It now also checks: version agreement between
+  the compose pin, Unraid template, README and a dated CHANGELOG entry; a single
+  image digest across files; documented and compose-set variables matched as
+  exact tokens (a substring test cannot tell `SIMPLEX_BOT_COMMAND` from
+  `SIMPLEX_BOT_COMMANDS`); a private reporting path in `SECURITY.md`; no live
+  link into the `libre-7` namespace; relative Markdown links and `#anchors`
+  resolving; every workflow being valid YAML; and, when online, that the
+  pinned digest is what GHCR resolves the pinned tag to.
 - **F-14** (completed): `docker-compose.yml` now pins the published image by
   `@sha256:` digest (the v1.5.1 multi-arch index) instead of a floating tag.
   Because a digest cannot name a local build, `build:` moved to
@@ -15,6 +35,38 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
   `ws-validation.yml` sets `COMPOSE_FILE` to that pair so it keeps testing the
   code under review rather than the pinned release. The Unraid template pins
   the `v1.5.1` tag (its schema does not round-trip digests).
+
+## [v1.5.1] - 2026-11-23
+
+### Fixed
+
+- `SIMPLEX_FILES_DIR` set outside `$DATA_DIR` is now chowned to
+  `$PUID:$PGID` too: the recursive `chown` of `$DATA_DIR` does not reach it,
+  so the daemon could not write received attachments there.
+
+## [v1.5.0] - 2026-11-23
+
+### Added
+
+- WebSocket validation suite (`tests/ws-validate.py`, T01-T13), run by the
+  `ws-validation.yml` workflow, with its certified baseline in
+  `docs/validation-baseline.md`.
+- French README (`README.fr.md`) and a reworked English README.
+
+### Changed
+
+- `websockets` bumped from 17.0.1 to 17.4 in the image.
+
+### Fixed
+
+- `SIMPLEX_DISPLAY_NAME` now has an explicit default; without it a container
+  started without the variable created a bot profile with an empty name.
+- The attachments directory is created **before** `/data` is chowned: with
+  `cap_drop: ALL` root has no `CAP_DAC_OVERRIDE`, so it can no longer create a
+  directory inside `/data` once it belongs to `$PUID:$PGID`.
+- Received attachments are readable by the separate Home Assistant container
+  (directory `0755`, `umask 0022` for the daemon, and a `chmod -R a+rX`
+  catch-up run through `gosu` for files from earlier runs).
 
 ## [v1.4.0] - 2026-11-23
 

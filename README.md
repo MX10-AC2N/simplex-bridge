@@ -241,6 +241,74 @@ Only enable this feature on trusted networks.
 
 Do not expose the WebSocket API directly to the Internet.
 
+### Securing the socat port
+
+The default setup needs none of this: leave `SIMPLEX_SOCAT_PORT` unset and
+clients on the same host reach `ws://127.0.0.1:5225` directly.
+
+If you do enable socat, know what it binds. The bridge runs
+`socat TCP-LISTEN:<port>` with no bind address, so it listens on **every
+interface**. Under `network_mode: host` (the `docker-compose.yml` default) that
+means every interface of the host, and Docker ignores `ports:` / `-p` in host
+mode, so `-p 127.0.0.1:...` cannot narrow it. Restrict it with one of the
+options below. These recipes are adapted from the upstream project, which
+verified them against a v1.0.1 image on bridge networking; they have **not**
+been re-run against this image, so check each one with the `curl` probe shown.
+
+**Option A: host firewall allowlist (host networking).** Filter on the
+`INPUT` chain. Docker's `DOCKER-USER` chain only sees forwarded traffic, which a
+host-network container never produces.
+
+```bash
+# Drop the socat port (here 5226) for everything except the LAN and loopback
+sudo iptables -I INPUT -p tcp --dport 5226 ! -i lo ! -s 192.168.1.0/24 -j DROP
+
+# From an address outside the allowlist this must now fail or time out:
+curl -i -m 5 -H "Upgrade: websocket" -H "Connection: Upgrade" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
+  http://<host-ip>:5226/
+```
+
+**Option B: loopback-only publish (bridge networking, no host mode).** Without
+`network_mode: host`, publishing to `127.0.0.1` keeps the port unreachable from
+other machines. Keep the `cap_drop`, `cap_add` and `no-new-privileges` options
+from `docker-compose.yml`.
+
+```bash
+docker run -d --name simplex-bridge \
+  -p 127.0.0.1:5226:5226 -e SIMPLEX_SOCAT_PORT=5226 \
+  ghcr.io/mx10-ac2n/simplex-bridge:<tag>
+```
+
+**Option C: authenticating reverse proxy.** Put nginx with HTTP Basic auth in
+front, listening on a different port, and still block the socat port from the
+network with Option A (otherwise clients can skip the proxy and hit socat
+directly). Basic auth over plain HTTP is base64, not encryption: terminate TLS
+in front of it.
+
+```bash
+printf 'botuser:%s\n' "$(openssl passwd -apr1 'CHANGE-ME')" > .htpasswd
+```
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+server {
+  listen 8080;
+  location / {
+    auth_basic "SimpleX Bot";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+    proxy_pass http://127.0.0.1:5226;   # the socat port; adjust if not host networking
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 3600s;           # long-lived bot socket
+  }
+}
+```
+
+Without credentials the proxy must answer `401`:
+`curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/`.
+
 ### Bot Commands
 
 You can expose a command menu to users:

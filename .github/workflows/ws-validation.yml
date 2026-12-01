@@ -16,6 +16,10 @@ on:
         description: "Fenêtre pour répondre au ping depuis le téléphone (secondes)"
         default: "99"
 
+concurrency:
+  group: ws-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ws-validation:
     runs-on: ubuntu-latest

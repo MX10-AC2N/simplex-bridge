@@ -14,42 +14,20 @@ on:
 permissions:
   contents: read
 
+# Superseded PR runs are cancelled to save runners. A push to main or a release
+# tag is never cancelled: killing a publish mid-push could leave a tag without
+# its image.
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE: ghcr.io/mx10-ac2n/simplex-bridge
 
 jobs:
   tests:
     name: Tests and validation
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.x"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install pyyaml
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
-
-      - name: Validate shell syntax
-        run: |
-          bash -n entrypoint.sh
-          bash -n install-websockets.sh
-          bash -n tests/*.sh
-
-      - name: Run ShellCheck
-        run: |
-          shellcheck entrypoint.sh install-websockets.sh tests/*.sh
-
-      - name: Run regression suite
-        run: |
-          bash tests/run-all.sh
+    uses: ./.github/workflows/tests.yml
 
   smoke:
     # F-04: the fork had no job that actually RUNS the built image. A broken

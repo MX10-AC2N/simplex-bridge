@@ -1,23 +1,21 @@
 
 name: Tests
 
+# The regression suite is defined ONCE, here. docker-publish.yml calls it as a
+# reusable workflow, which is also what gates the image build on it; running
+# it again from its own push/pull_request triggers would execute the same
+# suite twice per event for no extra signal. The repo has only a `main`
+# branch, so there is no `develop` to trigger on.
 on:
-  push:
-    branches:
-      - main
-      - develop
-  pull_request:
-    branches:
-      - main
-      - develop
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency block on purpose: when called by docker-publish.yml, the
+# caller's group applies. A cancel-in-progress group here would let a newer push
+# kill the tests of a main run that is about to publish.
 
 jobs:
   regression-tests:

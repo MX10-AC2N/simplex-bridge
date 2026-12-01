@@ -267,6 +267,62 @@ if yaml:
             ok = False
         check(ok, f"{path.name} parses as a workflow with jobs (F-13)")
 
+# ── F-10: the image carries no hardening; Compose does. The README must give
+# the equivalent `docker run`, and it must not drift from docker-compose.yml.
+# The Dockerfile declares no USER (the entrypoint drops to PUID:PGID itself),
+# so a plain `docker run` is root with default capabilities. ──
+check(
+    not re.search(r"^USER\s", dockerfile, re.M),
+    "Dockerfile declares no USER (privilege drop is the entrypoint's gosu step) (F-10)"
+)
+compose_caps = re.findall(r"^\s+-\s+([A-Z_]+)\s*$",
+                          re.search(r"cap_add:\n((?:\s+-\s+\w+\n)+)", compose).group(1), re.M)
+for name, text in (("README.md", readme), ("README.fr.md", (ROOT / "README.fr.md").read_text())):
+    run_blocks = re.findall(r"```bash\n(docker run[^`]*)```", text)
+    run = next((b for b in run_blocks if "--cap-drop" in b), "")
+    check(bool(run), f"{name}: documents a hardened `docker run` equivalent to the Compose file (F-10)")
+    check(
+        "--cap-drop ALL" in run
+        and all(f"--cap-add {c}" in run for c in compose_caps)
+        and len(re.findall(r"--cap-add", run)) == len(compose_caps)
+        and "--security-opt no-new-privileges:true" in run
+        and "--tmpfs /tmp" in run,
+        f"{name}: its capability set matches docker-compose.yml ({', '.join(compose_caps)}) (F-10)"
+    )
+check(
+    "image is not hardened" in (ROOT / "SECURITY.md").read_text(),
+    "SECURITY.md states the hardening is not baked into the image (F-10)"
+)
+
+# ── F-12: one definition of the suite, no phantom branch, concurrency set ──
+# The suite used to run twice per event (tests.yml and docker-publish.yml), the
+# Tests workflow listed a `develop` branch the repo does not have, and no
+# workflow cancelled superseded runs.
+run_all_users = [p.name for p, t in all_workflows.items() if re.search(r"^\s*run:.*tests/run-all\.sh\s*$", t, re.M)
+                 or re.search(r"^\s+bash tests/run-all\.sh\s*$", t, re.M)]
+check(
+    run_all_users == ["tests.yml"],
+    f"tests/run-all.sh is executed by exactly one workflow, tests.yml (found {run_all_users}) (F-12)"
+)
+check(
+    "uses: ./.github/workflows/tests.yml" in all_workflows[ROOT / ".github/workflows/docker-publish.yml"],
+    "docker-publish.yml gets its test gate from the shared tests.yml (F-12)"
+)
+check(
+    not any(re.search(r"^\s*-\s*develop\s*$", t, re.M) for t in all_workflows.values()),
+    "No workflow triggers on a `develop` branch the repo does not have (F-12)"
+)
+for name in ("docker-publish.yml", "ws-validation.yml"):
+    check(
+        re.search(r"^concurrency:", all_workflows[ROOT / ".github/workflows" / name], re.M) is not None,
+        f"{name} sets a concurrency group (F-12)"
+    )
+check(
+    re.search(r"cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*\}\}",
+              all_workflows[ROOT / ".github/workflows/docker-publish.yml"]) is not None,
+    "docker-publish.yml only cancels superseded pull-request runs, never a publish (F-12)"
+)
+
 # ── The pinned digest must be what the pinned tag resolves to in GHCR ──
 # Hand-copied digests drift: a rebuild changes the index digest. Skipped (not
 # failed) when offline. CHECK_DOCS_REGISTRY_DIGEST is a test-only hook so the

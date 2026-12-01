@@ -118,8 +118,7 @@ if python3 -c "import yaml" >/dev/null 2>&1; then
         docker-compose.yml \
         docker-compose.build.yml \
         compose.yml \
-        .github/workflows/docker-publish.yml \
-        .github/workflows/base-refresh.yml
+        .github/workflows/*.yml
     do
         [[ -f "$file" ]] && YAML_FILES+=("$file")
     done

@@ -375,6 +375,155 @@ def main():
        "Auto-accept enabled" not in out and "WARNING" in out)
     ck("6: still exits 0 (address itself was found)", code == 0, f"code={code}")
 
+    # ------------------------------------------------------------------
+    # 7. F-08: SIMPLEX_AUTO_ACCEPT=false on an EXISTING install (marker
+    #    present, SETUP_FIRST_RUN=0). The old code skipped /_address_settings
+    #    when the variable was false and never ran at all after the first
+    #    start, so an address that had auto-accept on kept it forever. The
+    #    daemon must now be told to turn it off, and the run reports that.
+    # ------------------------------------------------------------------
+    out, code, cmds = run_scenario(
+        "7. F-08: auto-accept=false is pushed to an existing address",
+        [
+            {"corrId": "s1", "resp": {"type": "activeUser",
+                                       "user": {"userId": 11, "activeUser": True}}},
+            {"corrId": "s2", "resp": {"type": "userContactLink",
+                                       "user": {"userId": 11},
+                                       "contactLink": {"connLinkContact": {"connFullLink": link}}}},
+            {"corrId": "s3", "resp": {"type": "userContactLinkUpdated",
+                                      "user": {"userId": 11}}},
+        ],
+        env={"SETUP_FIRST_RUN": "0", "SIMPLEX_AUTO_ACCEPT": "false"},
+    )
+    ck("7: sent a disabling /_address_settings (no autoAccept key)",
+       cmds == ["/user", "/show_address",
+                f"/_address_settings 11 {json.dumps({'businessAddress': False})}"],
+       f"cmds={cmds}")
+    ck("7: reports auto-accept disabled, not enabled",
+       "Auto-accept disabled" in out and "Auto-accept enabled" not in out)
+    ck("7: exits 0", code == 0, f"code={code}")
+
+    # ------------------------------------------------------------------
+    # 8. F-08: SIMPLEX_AUTO_ACCEPT=true on an existing install re-applies the
+    #    invariant payload (acceptIncognito:false is mandatory), and the
+    #    one-time bot-command menu is NOT re-sent on a non-first start.
+    # ------------------------------------------------------------------
+    out, code, cmds = run_scenario(
+        "8. F-08: non-first start reconciles auto-accept, skips bot commands",
+        [
+            {"corrId": "s1", "resp": {"type": "activeUser",
+                                       "user": {"userId": 12, "activeUser": True}}},
+            {"corrId": "s2", "resp": {"type": "userContactLink",
+                                       "user": {"userId": 12},
+                                       "contactLink": {"connLinkContact": {"connFullLink": link}}}},
+            {"corrId": "s3", "resp": {"type": "userContactLinkUpdated",
+                                      "user": {"userId": 12}}},
+        ],
+        env={"SETUP_FIRST_RUN": "0", "SIMPLEX_AUTO_ACCEPT": "true",
+             "SIMPLEX_BOT_COMMANDS": "'Help':/help"},
+    )
+    ck("8: re-applied the auto-accept payload",
+       f"/_address_settings 12 {json.dumps({'businessAddress': False, 'autoAccept': {'acceptIncognito': False}})}" in cmds,
+       f"cmds={cmds}")
+    ck("8: did not re-send /set bot commands",
+       not any(c.startswith("/set bot commands") for c in cmds), f"cmds={cmds}")
+    ck("8: reports auto-accept enabled", "Auto-accept enabled" in out)
+    ck("8: exits 0", code == 0, f"code={code}")
+
+    # ------------------------------------------------------------------
+    # 9. F-08: first run with auto-accept=false also disables explicitly.
+    # ------------------------------------------------------------------
+    out, code, cmds = run_scenario(
+        "9. F-08: first run with auto-accept=false",
+        [
+            {"corrId": "s1", "resp": {"type": "activeUser",
+                                       "user": {"userId": 13, "activeUser": True}}},
+            {"corrId": "s2", "resp": {"type": "userContactLink",
+                                       "user": {"userId": 13},
+                                       "contactLink": {"connLinkContact": {"connFullLink": link}}}},
+            {"corrId": "s3", "resp": {"type": "userContactLinkUpdated",
+                                      "user": {"userId": 13}}},
+        ],
+        env={"SETUP_FIRST_RUN": "1", "SIMPLEX_AUTO_ACCEPT": "false"},
+    )
+    ck("9: sent the disabling payload",
+       any(c.startswith("/_address_settings 13 ") and "autoAccept" not in c for c in cmds),
+       f"cmds={cmds}")
+
+    # ------------------------------------------------------------------
+    # 10. F-09: validate SIMPLEX_BOT_COMMANDS with upstream's botCommandsP
+    #     grammar before sending. Unit-test the validator extracted from the
+    #     real block, then drive it end to end.
+    # ------------------------------------------------------------------
+    vsrc = body[body.index("class BotCommandsError"):body.index("async def setup():")]
+    vg = {}
+    exec(compile(vsrc, "validator", "exec"), vg)
+    validate = vg["validate_bot_commands"]
+
+    valid = [
+        "'Help':/help,'Status':/status,'Info':/info",
+        "'Menu':{'A':/a,'B':/b x y}",
+        "'Outer':{'Inner':{'Deep':/d},'Top':/t}",
+        "'Empty':{}",
+        "Help:/help",
+        "'Help':'/help me'",
+        "'Help':/help   ",
+    ]
+    invalid = [
+        "Help /help",                 # no ':' after the label
+        "/help",                      # a bare command is not a menu entry
+        "'Help':/help,",              # trailing comma
+        "'Help':",                    # label without command
+        "'':/help",                   # empty label
+        "'Menu':{'A':/a",             # unclosed menu
+        "'Menu':{'A':/a,}",           # trailing comma inside a menu
+        "'Help':/help\n'B':/b",       # newline: breaks the one-line command
+        "'Help':/ ",                  # empty command
+        "'A':/a 'B':/b",              # missing comma between entries
+    ]
+    for v in valid:
+        ck(f"9: accepts {v!r}", validate(v) is None, str(validate(v)))
+    for v in invalid:
+        ck(f"9: rejects {v!r}", validate(v) is not None)
+
+    base = [
+        {"corrId": "s1", "resp": {"type": "activeUser",
+                                   "user": {"userId": 21, "activeUser": True}}},
+        {"corrId": "s2", "resp": {"type": "userContactLink",
+                                   "user": {"userId": 21},
+                                   "contactLink": {"connLinkContact": {"connFullLink": link}}}},
+        {"corrId": "s3", "resp": {"type": "userContactLinkUpdated",
+                                  "user": {"userId": 21}}},
+        {"corrId": "s4", "resp": {"type": "cmdOk"}},
+    ]
+    out, code, cmds = run_scenario(
+        "10. F-09: malformed menu is never sent",
+        base, env={"SIMPLEX_BOT_COMMANDS": "Help /help"},
+    )
+    ck("10: /set bot commands NOT sent",
+       not any(c.startswith("/set bot commands") for c in cmds), f"cmds={cmds}")
+    ck("10: explicit error naming the variable",
+       "ERROR: invalid SIMPLEX_BOT_COMMANDS" in out)
+    ck("10: exits 1 so the marker is not written", code == 1, f"code={code}")
+    ck("10: address settings were still reconciled",
+       any(c.startswith("/_address_settings 21 ") for c in cmds), f"cmds={cmds}")
+
+    out, code, cmds = run_scenario(
+        "11. F-09: well-formed menu is sent unchanged",
+        base, env={"SIMPLEX_BOT_COMMANDS": "'Help':/help,'Status':/status"},
+    )
+    ck("11: sent verbatim",
+       "/set bot commands 'Help':/help,'Status':/status" in cmds, f"cmds={cmds}")
+    ck("11: exits 0", code == 0, f"code={code}")
+
+    # Shell side: the marker is created only on the first run, and a failed
+    # reconcile on a later start must not abort the container.
+    sh = open(ENTRYPOINT).read()
+    ck("shell: .setup-complete only touched under SETUP_FIRST_RUN=1",
+       'if [ "$SETUP_FIRST_RUN" = "1" ]; then\n            # Create marker as daemon user.' in sh)
+    ck("shell: failed reconcile on a non-first start only warns",
+       "address-settings reconcile did not complete" in sh)
+
     print(f"\n=== RESULT: {len(PASS)} passed, {len(FAIL)} failed ===")
     for f in FAIL:
         print(f"  FAILED: {f}")

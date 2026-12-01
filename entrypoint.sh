@@ -365,13 +365,31 @@ for i in $(seq 1 "$STARTUP_TIMEOUT"); do
     sleep 1
 done
 
-# ── First-run bot setup ────────────────────────────────────────────
+# ── Bot setup and per-start reconciliation ─────────────────────────
+# The first start creates the address and applies one-time settings (the bot
+# command menu). EVERY start, the first included, then reconciles what the
+# operator controls through environment variables. SIMPLEX_AUTO_ACCEPT used to
+# be honoured only while .setup-complete was absent, so flipping it on an
+# existing database silently did nothing. Upstream's own bot init re-applies
+# its address settings on every start for the same reason (Bot.hs:55-71), and
+# /_address_settings is idempotent: it answers userContactLinkUpdated even when
+# nothing changes (Library/Commands.hs:2552-2553), so repeating it is safe.
 SETUP_MARKER="$DATA_DIR/.setup-complete"
 
-if [ ! -f "$SETUP_MARKER" ]; then
+if [ -f "$SETUP_MARKER" ]; then
+    SETUP_FIRST_RUN=0
+else
+    SETUP_FIRST_RUN=1
     sleep 2
+fi
+export SETUP_FIRST_RUN
 
-    echo "[entrypoint] Setting up bot address..."
+if true; then
+    if [ "$SETUP_FIRST_RUN" = "1" ]; then
+        echo "[entrypoint] Setting up bot address..."
+    else
+        echo "[entrypoint] Reconciling bot address settings..."
+    fi
 
     SETUP_LOG="/tmp/setup.log"
 
@@ -428,6 +446,81 @@ async def send_and_await(ws, corr_id, cmd, attempts=10, per_attempt_timeout=1):
         if data.get('corrId') == corr_id:
             return data.get('resp', {})
 
+    return None
+
+
+class BotCommandsError(Exception):
+    pass
+
+
+def validate_bot_commands(value):
+    """Return None if `value` parses as upstream's botCommandsP, else a reason.
+
+    The daemon parses `/set bot commands <value>` with botCommandsP followed by
+    end-of-input (Library/Commands.hs:7169-7185, 7099), and a value that does not
+    parse is not always reported back as a clear chatCmdError. Checking here,
+    with the same grammar, turns a silently ignored menu into an explicit
+    startup error before anything is sent. Mirrors attoparsec's backtracking:
+    sepBy' gives up on a trailing separator and the leftover then fails
+    end-of-input, so "a:/b," is invalid, while an empty menu "m:{}" is valid.
+    """
+    def quoted_or_till(text, i, stops):
+        if i < len(text) and text[i] == "'":
+            j = text.find("'", i + 1)
+            if j != -1:
+                return text[i + 1:j], j + 1
+        j = i
+        while j < len(text) and text[j] not in stops:
+            j += 1
+        return text[i:j], j
+
+    def command(text, i):
+        label, i = quoted_or_till(text, i, ':')
+        if i >= len(text) or text[i] != ':':
+            raise BotCommandsError(f"expected ':' after the label at position {i}")
+        i += 1
+        if not label:
+            raise BotCommandsError('empty command label')
+        if i >= len(text):
+            raise BotCommandsError('missing command after the label')
+        if text[i] == '{':
+            j = commands(text, i + 1)
+            if j >= len(text) or text[j] != '}':
+                raise BotCommandsError(f"expected '}}' at position {j}")
+            return j + 1
+        if text[i] == '/':
+            i += 1
+        cmd, i = quoted_or_till(text, i, ':,}')
+        if not cmd.split():
+            raise BotCommandsError('empty command')
+        return i
+
+    def commands(text, i):
+        try:
+            j = command(text, i)
+        except BotCommandsError:
+            return i
+        while j < len(text) and text[j] == ',':
+            try:
+                j = command(text, j + 1)
+            except BotCommandsError:
+                return j
+        return j
+
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return 'contains a control character (newline, tab, ...)'
+    text = value.rstrip()
+    try:
+        end = commands(text, 0)
+    except BotCommandsError as e:
+        return str(e)
+    if end != len(text):
+        # Re-run strictly from the failing item to report why it stopped.
+        try:
+            command(text, end + 1 if text[end:end + 1] == ',' else end)
+        except BotCommandsError as e:
+            return f'at position {end}: {e}'
+        return f'unexpected text at position {end}'
     return None
 
 
@@ -517,46 +610,78 @@ async def setup():
                 + json.dumps(show_resp, ensure_ascii=False)
             )
 
-        # Configure auto-accept.
-        if os.environ.get('SIMPLEX_AUTO_ACCEPT', 'true') == 'true':
+        # Reconcile address settings on every start (see the shell comment above
+        # SETUP_MARKER). SIMPLEX_AUTO_ACCEPT=false must actively switch auto-accept
+        # OFF: the daemon keeps the previous value, so merely skipping the command
+        # would leave an address that still auto-accepts after the operator asked
+        # for the opposite. Omitting `autoAccept` is how AddressSettings expresses
+        # "disabled" (the field is optional upstream).
+        auto_accept = os.environ.get('SIMPLEX_AUTO_ACCEPT', 'true') == 'true'
 
-            if user_id is None:
-                print(
-                    '[setup] WARNING: could not determine userId — '
-                    'auto-accept NOT configured'
-                )
-                print(
-                    '[setup] Accept contact requests manually '
-                    'in the SimpleX app'
-                )
+        if user_id is None:
+            print(
+                '[setup] WARNING: could not determine userId — '
+                'address settings NOT reconciled'
+            )
+            print(
+                '[setup] Accept contact requests manually '
+                'in the SimpleX app'
+            )
 
-            else:
+        else:
+            if auto_accept:
                 settings = json.dumps({
                     'businessAddress': False,
                     'autoAccept': {
                         'acceptIncognito': False
                     }
                 })
+            else:
+                settings = json.dumps({'businessAddress': False})
 
-                addr_settings_resp = await send_and_await(
-                    ws, 's3', f'/_address_settings {user_id} {settings}'
-                )
+            addr_settings_resp = await send_and_await(
+                ws, 's3', f'/_address_settings {user_id} {settings}'
+            )
 
-                if addr_settings_resp and addr_settings_resp.get('type') == 'userContactLinkUpdated':
+            if addr_settings_resp and addr_settings_resp.get('type') == 'userContactLinkUpdated':
+                if auto_accept:
                     print('[setup] Auto-accept enabled')
                 else:
-                    print(
-                        '[setup] WARNING: /_address_settings was not '
-                        f'confirmed for userId {user_id} — '
-                        'auto-accept may not be active: '
-                        + json.dumps(addr_settings_resp, ensure_ascii=False)
-                    )
+                    print('[setup] Auto-accept disabled')
+            else:
+                print(
+                    '[setup] WARNING: /_address_settings was not '
+                    f'confirmed for userId {user_id} — '
+                    'auto-accept state may not match SIMPLEX_AUTO_ACCEPT: '
+                    + json.dumps(addr_settings_resp, ensure_ascii=False)
+                )
 
         # Configure bot commands if provided.
-        bot_commands = os.environ.get('SIMPLEX_BOT_COMMANDS', '').strip()
+        # One-time: the menu is only applied on the first start (marker absent),
+        # so it keeps its historical semantics; per-start reconcile is limited to
+        # address settings.
+        first_run = os.environ.get('SETUP_FIRST_RUN', '1') == '1'
+        bot_commands = (
+            os.environ.get('SIMPLEX_BOT_COMMANDS', '').strip() if first_run else ''
+        )
         bot_commands_confirmed = True  # vacuously true: none were requested
 
-        if bot_commands and user_id is not None:
+        bad_commands = validate_bot_commands(bot_commands) if bot_commands else None
+
+        if bad_commands is not None:
+            # Never sent: see validate_bot_commands for why the daemon is not a
+            # reliable judge of a malformed menu.
+            bot_commands_confirmed = False
+            print(
+                '[setup] ERROR: invalid SIMPLEX_BOT_COMMANDS, not sent to the '
+                f'daemon: {bad_commands}'
+            )
+            print(
+                "[setup] Expected: 'Label':/keyword [params],... "
+                "or 'Label':{...} for a sub-menu"
+            )
+
+        elif bot_commands and user_id is not None:
             cmd = f'/set bot commands {bot_commands}'
             bot_cmd_resp = await send_and_await(ws, 's4', cmd)
             rtype = bot_cmd_resp.get('type') if bot_cmd_resp else None
@@ -622,13 +747,21 @@ PYEOF
     then
         sed 's/^/[setup] /' "$SETUP_LOG"
 
-        # Create marker as daemon user.
-        gosu "$PUID:$PGID" touch "$SETUP_MARKER"
+        if [ "$SETUP_FIRST_RUN" = "1" ]; then
+            # Create marker as daemon user.
+            gosu "$PUID:$PGID" touch "$SETUP_MARKER"
+            echo "[entrypoint] First-run setup completed successfully"
+        else
+            echo "[entrypoint] Address settings reconciled"
+        fi
 
-        echo "[entrypoint] First-run setup completed successfully"
-
-    else
+    elif [ "$SETUP_FIRST_RUN" = "1" ]; then
         echo "[entrypoint] WARNING: first-run setup did not complete — will retry on next restart"
+        tail -20 "$SETUP_LOG" | sed 's/^/[setup] /'
+    else
+        # The daemon is up and keeps the settings it already stored, so a failed
+        # reconcile is not a reason to stop the container; it is retried next start.
+        echo "[entrypoint] WARNING: address-settings reconcile did not complete — keeping stored settings, will retry on next restart"
         tail -20 "$SETUP_LOG" | sed 's/^/[setup] /'
     fi
 fi

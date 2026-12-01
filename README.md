@@ -23,7 +23,8 @@ Docker images are published to GitHub Container Registry:
 - Docker DNS permission correction at startup, verified under the daemon identity.
 - Received attachments stored in a dedicated volume, made world-readable so Home
   Assistant can mount it read-only.
-- Docker security hardening (dropped capabilities, no-new-privileges).
+- Docker security hardening (dropped capabilities, no-new-privileges), applied by
+  the Compose file at run time rather than by the image (see below).
 - Multi-architecture images (AMD64 and ARM64).
 - Automated WebSocket validation suite (T01–T13) certifying everything the
   Home Assistant integration relies on.
@@ -84,7 +85,7 @@ moves with `main`.
 | Variable | Default | Description |
 |---|---|---|
 | `SIMPLEX_DISPLAY_NAME` | SimpleX Bridge | Bot display name |
-| `SIMPLEX_AUTO_ACCEPT` | true | Automatic contact acceptance |
+| `SIMPLEX_AUTO_ACCEPT` | true | Automatic contact acceptance; re-applied on every start (`false` switches it off on an existing address) |
 | `SIMPLEX_FILES_ENABLED` | true | Enable file transfers |
 | `SIMPLEX_MARK_READ` | true | Automatically mark messages as read |
 | `SIMPLEX_TOR` | false | Enable the SimpleX Tor option |
@@ -231,6 +232,33 @@ The following protection remains enabled:
 security_opt:
   - no-new-privileges:true
 ```
+
+### Hardening comes from how you run the image
+
+The image itself is **not** hardened: it declares no `USER`, so PID 1 starts as
+root with Docker's default capabilities. The entrypoint uses root only to
+prepare ownership, then drops the SimpleX daemon to `PUID:PGID` through
+`gosu` (`PUID=0` is rejected). The capability restrictions, `no-new-privileges`
+and the `tmpfs` are applied by `docker-compose.yml`, so **they only exist when
+you run the image with those options**. A bare `docker run ghcr.io/...` gets
+none of them. The equivalent of the Compose file is:
+
+```bash
+docker run -d --name simplex-bridge --network host \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+  --security-opt no-new-privileges:true \
+  --tmpfs /tmp \
+  -v simplex-data:/data \
+  -v simplex-inbox:/data/received_files \
+  -v simplex-outbox:/config/simplex_outbox \
+  -e PUID=99 -e PGID=100 \
+  ghcr.io/mx10-ac2n/simplex-bridge@sha256:<digest>
+```
+
+Do not drop the three `--cap-add` entries: the entrypoint needs them to chown
+`/data` and to switch user, and without them the container fails at startup.
+The Unraid template does not set these options either (its `ExtraParams` is
+empty), so add them there if you want the same protection.
 
 ### SOCAT Warning
 

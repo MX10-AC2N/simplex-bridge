@@ -25,7 +25,8 @@ Les images Docker sont publiées sur GitHub Container Registry :
   réelle du démon.
 - Pièces jointes reçues dans un volume dédié, rendues lisibles par tous pour
   que Home Assistant puisse le monter en lecture seule.
-- Durcissement sécurité Docker (capabilities retirées, no-new-privileges).
+- Durcissement sécurité Docker (capabilities retirées, no-new-privileges), appliqué
+  par le fichier Compose à l'exécution et non par l'image (voir plus bas).
 - Images multi-architectures (AMD64 et ARM64).
 - Suite de validation WebSocket automatisée (T01–T13) certifiant tout ce dont
   l'intégration Home Assistant dépend.
@@ -87,7 +88,7 @@ Prenez la ligne `Digest:` du haut, pas celle d'une plateforme. Évitez
 | Variable | Défaut | Description |
 |---|---|---|
 | `SIMPLEX_DISPLAY_NAME` | SimpleX Bridge | Nom affiché du bot |
-| `SIMPLEX_AUTO_ACCEPT` | true | Acceptation automatique des contacts |
+| `SIMPLEX_AUTO_ACCEPT` | true | Acceptation automatique des contacts ; réappliquée à chaque démarrage (`false` la désactive sur une adresse existante) |
 | `SIMPLEX_FILES_ENABLED` | true | Activer les transferts de fichiers |
 | `SIMPLEX_MARK_READ` | true | Marquer les messages comme lus |
 | `SIMPLEX_TOR` | false | Activer l'option Tor de SimpleX |
@@ -235,6 +236,34 @@ La protection suivante reste activée :
 security_opt:
   - no-new-privileges:true
 ```
+
+### Le durcissement dépend de la façon de lancer l'image
+
+L'image elle-même n'est **pas** durcie : elle ne déclare aucun `USER`, donc le
+PID 1 démarre en root avec les capacités par défaut de Docker. L'entrypoint
+n'utilise root que pour préparer les propriétaires, puis fait passer le démon
+SimpleX sous `PUID:PGID` via `gosu` (`PUID=0` est refusé). Les restrictions de
+capacités, `no-new-privileges` et le `tmpfs` sont appliqués par
+`docker-compose.yml` : **ils n'existent que si vous lancez l'image avec ces
+options**. Un simple `docker run ghcr.io/...` n'en obtient aucune. L'équivalent
+du fichier Compose est :
+
+```bash
+docker run -d --name simplex-bridge --network host \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+  --security-opt no-new-privileges:true \
+  --tmpfs /tmp \
+  -v simplex-data:/data \
+  -v simplex-inbox:/data/received_files \
+  -v simplex-outbox:/config/simplex_outbox \
+  -e PUID=99 -e PGID=100 \
+  ghcr.io/mx10-ac2n/simplex-bridge@sha256:<digest>
+```
+
+Ne retirez pas les trois `--cap-add` : l'entrypoint en a besoin pour changer le
+propriétaire de `/data` et d'utilisateur, sans quoi le conteneur échoue au
+démarrage. Le template Unraid ne les définit pas non plus (son `ExtraParams`
+est vide) : ajoutez-les-y pour obtenir la même protection.
 
 ### Avertissement SOCAT
 

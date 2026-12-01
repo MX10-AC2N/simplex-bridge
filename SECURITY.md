@@ -33,7 +33,7 @@ Understanding that is the most important part of using it safely.
 | Default bind | `127.0.0.1:5225` — loopback only. |
 | Default exposure | None. Host networking keeps the port on the host's loopback interface. |
 | `SIMPLEX_SOCAT_PORT` | **Disables the loopback-only default.** Publishes `0.0.0.0:<port>` with no authentication. |
-| Container privileges | `cap_drop: ALL` plus only `CHOWN`, `SETUID`, `SETGID`; `no-new-privileges:true`; non-root runtime via `gosu`. |
+| Container privileges | The **image is not hardened**: PID 1 starts as root and the entrypoint drops the daemon to `PUID:PGID` via `gosu`. `cap_drop: ALL` plus only `CHOWN`, `SETUID`, `SETGID` and `no-new-privileges:true` come from `docker-compose.yml` (or the equivalent `docker run` flags in the README), not from the image. |
 | Supply chain | Digest-pinned base image; `simplex-chat` and `gosu` binaries SHA256-verified at build time; CI actions pinned by commit SHA; SBOM and provenance attestations published. |
 
 ### Guidance

@@ -18,6 +18,42 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
   basic-auth proxy in front. They are adapted from upstream and have not been
   re-run against this image. `SECURITY.md` now points to that section and to
   this fork's image.
+- **F-08**: `SIMPLEX_AUTO_ACCEPT` was only honoured while `.setup-complete`
+  was absent, and `false` meant "send nothing", so changing it on an existing
+  install had no effect and an address that auto-accepted kept doing so. The
+  address-settings step now runs on every start (the marker still gates the
+  one-time bot-command menu): `true` sends the usual payload, `false` sends
+  `{"businessAddress": false}` (no `autoAccept`) and logs "Auto-accept
+  disabled". `/_address_settings` is idempotent upstream, and upstream's bot
+  init also reconciles on each start. A failed reconcile on a later start only
+  warns; the container keeps its stored settings.
+- **F-09**: `SIMPLEX_BOT_COMMANDS` was forwarded to `/set bot commands`
+  unchecked, but the daemon parses it with `botCommandsP` followed by
+  end-of-input and a malformed value is not reliably reported back. The setup
+  now validates the value with the same grammar first (quoted or bare labels,
+  `/keyword [params]`, `{...}` sub-menus, no trailing comma, no control
+  characters). An invalid value is never sent: it logs `ERROR: invalid
+  SIMPLEX_BOT_COMMANDS` with the reason and the expected format, and the run
+  exits non-zero so it is retried once the value is fixed.
+- **F-10**: the docs presented `cap_drop: ALL`, `no-new-privileges` and the
+  non-root runtime as properties of the project, but the image declares no
+  `USER` and PID 1 starts as root with Docker's default capabilities; only the
+  Compose file (and the CI smoke job) apply the restrictions. The README (EN
+  and FR) now says so and gives the equivalent `docker run`, and `SECURITY.md`
+  no longer implies the image is hardened. `check-docs.py` keeps that
+  `docker run` in sync with the capability set in `docker-compose.yml`. The
+  Unraid template's `ExtraParams` is still empty; the docs say to add the flags
+  there (not changed here: it would alter what Unraid users run).
+- **F-12**: the regression suite ran twice per push/PR (`tests.yml` and the
+  `tests` job of `docker-publish.yml`); `tests.yml` listed a `develop` branch
+  that does not exist and was never YAML-validated by `run-all.sh`; and no
+  publishing workflow cancelled superseded runs. `tests.yml` is now the single
+  definition (`workflow_call` + manual dispatch) and `docker-publish.yml` calls
+  it, so the image build is still gated on it. `run-all.sh` validates every
+  `.github/workflows/*.yml`. `docker-publish.yml` and `ws-validation.yml` gain
+  a `concurrency` group; the publish workflow only cancels superseded
+  **pull-request** runs, never a push to `main` or a release tag. Checked with
+  `actionlint`; the new CI wiring itself has not been run on GitHub yet.
 - **F-13**: `tests/check-docs.py` only had ten assertions, which all passed
   with a README that was wrong. It now also checks: version agreement between
   the compose pin, Unraid template, README and a dated CHANGELOG entry; a single

@@ -18,6 +18,71 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
   basic-auth proxy in front. They are adapted from upstream and have not been
   re-run against this image. `SECURITY.md` now points to that section and to
   this fork's image.
+- **F-22**: restored the upstream explanations of non-obvious traps in
+  `entrypoint.sh`, next to the code they protect: `-d` is a file prefix,
+  `ss` must be matched on the exact port (never `grep -q .`), why the
+  `chown -R` is skipped when ownership already matches, why the daemon's
+  stdout is redirected inside the `gosu` shell, why startup must not test
+  `kill -0` on the gosu PID, why the log is truncated in place rather than
+  moved, and why the socat bridge refuses port 5225. Comments only: the
+  non-comment lines of the file are byte-identical to before. (Measured
+  against `libre-7/simplex-bridge`: about 95 comment lines were missing, not
+  ~200.)
+- **F-16**: `curl`, `pip3` and `python3-pip` stayed in the runtime image
+  although they only serve the build. The Dockerfile is now two stages: a
+  `fetch` stage downloads and verifies `gosu` and `simplex-chat` (the `test -s`
+  guard and both SHA256 checks are unchanged) and installs `websockets`; the
+  runtime stage installs only `ca-certificates`, `iproute2`, `python3`,
+  `socat`, `tzdata` and copies the verified artifacts, then fails the build if
+  `websockets`, `gosu` or `simplex-chat` do not run. The base digest is now an
+  `ARG UBUNTU_IMAGE` on line 1 shared by both stages. Not built locally (no
+  Docker daemon here): the smoke job on amd64 and arm64 is the first real build.
+- **F-23**: `base-refresh.yml` only looked at the Ubuntu digest, and it never
+  edited the Dockerfile, so its pull request had no change in it (it also
+  compared a bare hash with a `sha256:`-prefixed one, so it always thought the
+  digest had moved). It now opens one monthly PR that rewrites the base digest
+  and the `websockets` pin (Dockerfile, installer, `ws-validation.yml`) through
+  `.github/scripts/refresh_pins.py`, covered by `tests/test-refresh-pins.py`.
+  `simplex-chat` is only reported in the workflow summary, never bumped, since
+  its two SHA256 values must come from the release notes. A PR opened with
+  `GITHUB_TOKEN` does not start CI by itself; close and reopen it.
+- **F-15**: `install-websockets.sh` still defaulted to `websockets==17.0.1`
+  while the image ships 17.4. The default now matches, and `check-docs.py`
+  fails if the two pins diverge again.
+- **F-18**: undocumented: the daemon logs every command it receives, so
+  `/data/daemon.log` holds message text inside the backed-up volume. Now
+  documented in the README (EN/FR) and `SECURITY.md`; verified against
+  upstream `Server.hs`.
+- **F-19**: removed `EXPOSE 5225` from the Dockerfile: the daemon binds
+  loopback only, so the line wrongly suggested a reachable port. A comment
+  records why.
+- **F-20**: `SIMPLEX_TOR=true` (`-x`) sends all traffic through a SOCKS5 proxy
+  at `127.0.0.1:9050` and the image ships no Tor client. The README (EN/FR)
+  now says so and the entrypoint logs it at startup.
+- **F-21**: the Dockerfile called the `simplex-chat` binary "static". It is
+  dynamically linked (checked on the v7.1.4 amd64 asset: ELF interpreter
+  `/lib64/ld-linux-x86-64.so.2`); the comment is corrected.
+- **F-25**: `tests/test-dns-preflight.sh` only `grep`s `entrypoint.sh` for
+  strings, so it passed with the preflight inverted. The new
+  `tests/test-dns-preflight-behavior.sh` runs the real block with shimmed
+  `gosu`/`getent` and checks what it does: continue on success, retry three
+  times, refuse to start the daemon on failure, always look up as
+  `PUID:PGID`, and refuse when the resolver files are unreadable. The textual
+  test is kept.
+- **F-17**: `healthcheck.py` opened the WebSocket with websockets 17.x's
+  default 1 MiB frame limit, so a large `/_contacts` answer raised
+  `PayloadTooBig` and a healthy daemon was reported dead; failures printed
+  nothing, and the TCP-only fallback (used when `websockets` cannot be
+  imported) hid a broken client install. The limit is now 16 MiB, failures name
+  their cause on stderr (visible in the Docker health log), and the fallback
+  still passes but warns. Covered by `tests/test-healthcheck.py`.
+- **F-24**: the socat bridge ran `socat TCP-LISTEN:<port>` with no bind
+  address, so under `network_mode: host` it listened on every interface of the
+  host and nothing in the image could narrow it. New optional
+  `SIMPLEX_SOCAT_BIND` (IPv4 literal, validated; default `0.0.0.0`, so existing
+  setups are unchanged) is passed as `bind=`. The startup warning now names the
+  real address and says "ALL interfaces" when it is the default. Covered by
+  `tests/test-socat-bind.sh`, which runs the real block against a socat shim.
 - **F-08**: `SIMPLEX_AUTO_ACCEPT` was only honoured while `.setup-complete`
   was absent, and `false` meant "send nothing", so changing it on an existing
   install had no effect and an address that auto-accepted kept doing so. The

@@ -3,7 +3,12 @@ set -e -o pipefail
 
 DATA_DIR="/data"
 DB_PREFIX="$DATA_DIR/simplex"
-# Upstream's -d/--database takes a FILE PREFIX, not a directory.
+# Upstream's `-d/--database` takes a FILE PREFIX, not a directory: the CLI
+# appends "_chat.db"/"_agent.db" itself (simplex-chat Options/SQLite.hs).
+# So `-d /data/simplex` yields /data/simplex_chat.db — there is no "_v1"
+# unless we leave -d at its default, which resolves to
+# $XDG_DATA_HOME/simplex/simplex_v1 and would not be under /data at all.
+# DB_FILE must stay in step with the -d value used for the daemon below.
 DB_FILE="${DB_PREFIX}_chat.db"
 
 # ── Resolve PUID/PGID ──────────────────────────────────────────────
@@ -30,6 +35,8 @@ if [ "$PUID" -eq 0 ]; then
 fi
 
 # ── Create or adapt simplex user/group ─────────────────────────────
+# Ensure the 'simplex' user/group matches the runtime-requested IDs.
+# Only recreate if the existing user has a different UID/GID.
 if getent passwd simplex >/dev/null 2>&1; then
     EXISTING_UID=$(id -u simplex 2>/dev/null)
     EXISTING_GID=$(id -g simplex 2>/dev/null)
@@ -165,8 +172,25 @@ echo "[entrypoint] DNS resolution successful:"
 echo "$DNS_RESULT" | head -1
 
 # ── Port-readiness helper ──────────────────────────────────────────
-# Match a LISTEN socket on an EXACT port.
-# Important with network_mode: host, where ss sees host sockets too.
+# Match a LISTEN socket on an EXACT port. Never use a bare `grep -q :5225`
+# against `ss` output: that is an unanchored substring test, so it also
+# matches 15225, 52250, 52251… Under `network_mode: host` — which this
+# project REQUIRES, because the daemon binds 127.0.0.1 and the Home Assistant
+# container must share that loopback — `ss` lists the entire host's listening
+# sockets, not just this container's. An unrelated host service on a port
+# containing "5225" would therefore satisfy the startup gate and declare the
+# WebSocket API ready while simplex-chat is still starting or already dead.
+#
+# BOTH branches below anchor on the exact port, and that is deliberate on
+# both paths:
+#   * `sport = :PORT` is a server-side filter, but we still re-check the
+#     port in awk rather than trusting `grep -q .`. An `ss` that does not
+#     understand the filter prints the WHOLE socket table and exits 0, so
+#     `grep -q .` would match any line and report the wrong port as ready —
+#     the very bug this helper exists to prevent.
+#   * the no-filter call is the same story with the filter removed.
+# Field 4 is Local Address:Port, so requiring the port to end the field is
+# an exact match that tolerates any address form (IPv4, IPv6, wildcard).
 port_listening() {
     local port="$1"
 
@@ -256,6 +280,13 @@ fi
 # Limite connue : si le volume est bind-mounté depuis l'hôte avec des
 # permissions hôte restrictives, rien ne peut passer outre côté conteneur.
 # ── Fix data directory ownership ───────────────────────────────────
+# Fix data dir ownership so the runtime user can write to it.
+# chown -R is a full recursive walk — on a large /data (chat DB plus
+# attachments) that costs seconds on every start. Skip it when the top of
+# the tree already has the requested owner; the daemon user is the only
+# writer, so a correct root means the subtree is correct too. The files
+# directory is tested as well because it can be a separate volume whose
+# owner says nothing about /data.
 if [ "$(stat -c '%u:%g' "$DATA_DIR" 2>/dev/null)" != "$PUID:$PGID" ] \
    || [ "$(stat -c '%u:%g' "$SIMPLEX_FILES_DIR" 2>/dev/null)" != "$PUID:$PGID" ]; then
     echo "[entrypoint] Fixing ownership of $DATA_DIR..."
@@ -276,7 +307,9 @@ umask 0022
 # ── Build extra flags ──────────────────────────────────────────────
 FLAGS=(-d "$DATA_DIR/simplex" -p 5225 --files-folder "$SIMPLEX_FILES_DIR")
 
-# Automatically migrate older database schemas.
+# v7.x auto-migrates older DB schemas non-interactively with this flag;
+# without it a v6-era data dir triggers an interactive "Continue (y/N)" prompt
+# that dies headless. Upstream spelling is --yes-migrate / -y.
 FLAGS+=(-y)
 
 if [ ! -f "$DB_FILE" ]; then
@@ -293,6 +326,11 @@ if [ "$SIMPLEX_MARK_READ" = "true" ]; then
 fi
 
 if [ "$SIMPLEX_TOR" = "true" ]; then
+    # -x is "use SOCKS5 proxy at :9050" with socks-mode=always (Options.hs), so
+    # EVERY SMP connection goes through 127.0.0.1:9050. The container does not
+    # ship a Tor client: without a proxy listening there it still starts, but it
+    # can reach no server, which looks like a silent network failure.
+    echo "[entrypoint] SIMPLEX_TOR=true: all traffic goes through the SOCKS5 proxy at 127.0.0.1:9050 (a Tor client must already be listening there)"
     FLAGS+=(-x)
 fi
 
@@ -309,7 +347,9 @@ fi
 echo "[entrypoint] Starting simplex-chat daemon as UID $PUID..."
 echo "[entrypoint]   simplex-chat ${FLAGS[*]}"
 
-# Bound the daemon log.
+# Bound the daemon log so a long-running bot can't fill the appdata share.
+# Unraid's LogMaxSize/LogMaxFile only govern the Docker log driver, not this
+# file. Truncate at start, and cap the size on every boot.
 DAEMON_LOG="/data/daemon.log"
 MAX_LOG_BYTES=$((10 * 1024 * 1024))
 
@@ -319,13 +359,20 @@ if [ -f "$DAEMON_LOG" ]; then
     if [ "${LOG_SIZE:-0}" -gt "$MAX_LOG_BYTES" ]; then
         echo "[entrypoint] daemon.log is ${LOG_SIZE} bytes — trimming to last 1MB"
 
+        # mv is safe here: the daemon has not been started yet, so nothing
+        # holds the old inode open.
         gosu "$PUID:$PGID" sh -c \
             'tail -c 1048576 /data/daemon.log > /data/daemon.log.tmp 2>/dev/null && mv -f /data/daemon.log.tmp /data/daemon.log' || :
     fi
 fi
 
-# Redirect stdout/stderr inside the daemon user's shell.
-# exec ensures signals reach simplex-chat directly.
+# The daemon's stdout is redirected inside the inner shell, i.e. as the
+# daemon user, NOT by this root shell. After the chown above, root owns
+# nothing under /data and — with caps limited to CHOWN/SETUID/SETGID — has
+# no DAC_OVERRIDE to bypass that, so a root-side redirect fails EACCES.
+# Passing the flags positionally through "$@" keeps the display name a single
+# argv element (no shell re-parsing of its spaces), and `exec` makes $! the
+# simplex-chat process itself so signals reach the daemon directly.
 gosu "$PUID:$PGID" sh -c \
     'exec simplex-chat "$@" > /data/daemon.log 2>&1' \
     sh "${FLAGS[@]}" &
@@ -335,6 +382,8 @@ DAEMON_PID=$!
 echo "[entrypoint] Daemon PID: $DAEMON_PID"
 
 # ── Wait for WebSocket readiness ──────────────────────────────────
+# Wait for the daemon to bind 5225. The default (15s) suits native amd64;
+# emulated/slow ARM boards can need longer, so it is env-tunable.
 STARTUP_TIMEOUT="${SIMPLEX_STARTUP_TIMEOUT:-15}"
 
 case "$STARTUP_TIMEOUT" in
@@ -355,6 +404,11 @@ for i in $(seq 1 "$STARTUP_TIMEOUT"); do
         break
     fi
 
+    # Gate on the port only. Do NOT test `kill -0 $DAEMON_PID` here: $! is the
+    # PID of the `gosu` wrapper, and it is not a reliable proxy for the
+    # daemon's liveness across the gosu -> sh -> simplex-chat exec chain. An
+    # early-exit check on it fires within milliseconds of launch and kills
+    # healthy startup — which is exactly what CI caught when this was added.
     if [ "$i" -eq "$STARTUP_TIMEOUT" ]; then
         echo "[entrypoint] ERROR: simplex-chat failed to start within ${STARTUP_TIMEOUT}s"
         tail -20 "$DATA_DIR/daemon.log" 2>/dev/null || true
@@ -391,8 +445,14 @@ if true; then
         echo "[entrypoint] Reconciling bot address settings..."
     fi
 
+    # /tmp, not /data: this redirect is performed by the root shell, which
+    # has no write access to /data after the chown (see the daemon launch
+    # above). The setup log is diagnostic output, not persistent state.
     SETUP_LOG="/tmp/setup.log"
 
+    # Run as the daemon user; capture exit status explicitly — a `| sed` pipe
+    # after the heredoc would otherwise mask python's exit code (sed always
+    # exits 0), which is why the log is replayed afterwards instead.
     if gosu "$PUID:$PGID" python3 - <<'PYEOF' > "$SETUP_LOG" 2>&1
 import asyncio
 import json
@@ -539,6 +599,8 @@ async def setup():
         user_resp = await send_and_await(ws, 's1', '/user')
         if user_resp:
             rtype = user_resp.get('type')
+            # activeUser carries the profile; prefer the active profile's id,
+            # and only fall back to the active entry of a multi-user list.
             if rtype == 'activeUser':
                 user_id = user_resp.get('user', {}).get('userId')
             elif rtype == 'usersList':
@@ -619,6 +681,8 @@ async def setup():
         auto_accept = os.environ.get('SIMPLEX_AUTO_ACCEPT', 'true') == 'true'
 
         if user_id is None:
+            # Do NOT guess an id: applying settings to the wrong profile is
+            # worse than leaving auto-accept as it was, and it fails silently.
             print(
                 '[setup] WARNING: could not determine userId — '
                 'address settings NOT reconciled'
@@ -767,6 +831,11 @@ PYEOF
 fi
 
 # ── Optional SOCAT bridge ──────────────────────────────────────────
+# WARNING: when enabled, the WebSocket API becomes reachable from any IP that
+# can reach the listen address (all interfaces unless SIMPLEX_SOCAT_BIND pins
+# one; under network_mode: host that means the whole host). The simplex-chat
+# WebSocket protocol has no built-in authentication. Only enable on trusted
+# networks or behind a firewall (see "Securing the socat port" in the README).
 if [ -n "${SIMPLEX_SOCAT_PORT:-}" ]; then
 
     case "$SIMPLEX_SOCAT_PORT" in
@@ -781,21 +850,45 @@ if [ -n "${SIMPLEX_SOCAT_PORT:-}" ]; then
         exit 1
     fi
 
+    # 5225 is already bound by the daemon on 127.0.0.1. socat listens on
+    # 0.0.0.0 by default, so binding the same port fails with EADDRINUSE — and
+    # because the healthcheck probes 127.0.0.1:5225 (the daemon, not socat),
+    # the container still reports healthy while the bridge is dead. Fail loudly
+    # here instead of shipping a silently broken proxy.
     if [ "$SIMPLEX_SOCAT_PORT" -eq 5225 ]; then
         echo "[entrypoint] ERROR: SIMPLEX_SOCAT_PORT must NOT be 5225"
         exit 1
     fi
 
-    echo "[entrypoint] *** WARNING: Exposing WebSocket API on 0.0.0.0:$SIMPLEX_SOCAT_PORT ***"
+    # Without bind= socat listens on every interface, and Docker ignores `-p`
+    # under network_mode: host, so "0.0.0.0" there means every interface of the
+    # HOST, not of a container network. The default keeps that historical
+    # behaviour (bridge-networking users need it); SIMPLEX_SOCAT_BIND lets a host
+    # -network operator pin one address (e.g. a LAN IP or 127.0.0.1) instead of
+    # relying on an external firewall. IPv4 literal only: a hostname would be
+    # resolved at start and could silently widen the bind.
+    SOCAT_BIND="${SIMPLEX_SOCAT_BIND:-0.0.0.0}"
+
+    if ! printf '%s' "$SOCAT_BIND" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+        echo "[entrypoint] ERROR: SIMPLEX_SOCAT_BIND must be an IPv4 address (got: $SOCAT_BIND)"
+        exit 1
+    fi
+
+    echo "[entrypoint] *** WARNING: Exposing WebSocket API on $SOCAT_BIND:$SIMPLEX_SOCAT_PORT ***"
+    if [ "$SOCAT_BIND" = "0.0.0.0" ]; then
+        echo "[entrypoint] *** Listening on ALL interfaces (the whole host under network_mode: host); set SIMPLEX_SOCAT_BIND to narrow it ***"
+    fi
     echo "[entrypoint] *** No authentication — only use on trusted networks ***"
 
     echo "[entrypoint] Starting socat bridge..."
 
-    socat "TCP-LISTEN:$SIMPLEX_SOCAT_PORT,reuseaddr,fork" \
+    socat "TCP-LISTEN:$SIMPLEX_SOCAT_PORT,bind=$SOCAT_BIND,reuseaddr,fork" \
         TCP:127.0.0.1:5225 &
 
     SOCAT_PID=$!
 
+    # Confirm the listener actually came up; otherwise the bridge is dead and
+    # only a manual `ss -tln | grep $SIMPLEX_SOCAT_PORT` would reveal it.
     for i in $(seq 1 10); do
         if port_listening "$SIMPLEX_SOCAT_PORT"; then
             echo "[entrypoint] socat bridge listening on port $SIMPLEX_SOCAT_PORT"
@@ -817,7 +910,18 @@ if [ -n "${SIMPLEX_SOCAT_PORT:-}" ]; then
 fi
 
 # ── Periodic daemon.log rotation ────────────────────────────────────
-# Truncate in place: never replace the inode held open by the daemon.
+# The boot-time trim only helps on restart. A container left up for months
+# would still grow without bound, so trim hourly in the background.
+#
+# Truncate in place — never mv. The running daemon holds daemon.log open by
+# inode, so replacing the file would send all further output to an unlinked
+# inode where it is silently lost. Truncating keeps the same inode open and
+# the daemon simply keeps writing into it.
+#
+# Runs as the daemon user: after the entrypoint's chown, root has no write
+# access to /data without CAP_DAC_OVERRIDE, which cap_drop: ALL removes.
+# Single quotes are intentional: the inner shell expands the size at runtime,
+# and the one exception (MAX_LOG_BYTES) is spliced in from this shell.
 
 # shellcheck disable=SC2016
 gosu "$PUID:$PGID" sh -c '

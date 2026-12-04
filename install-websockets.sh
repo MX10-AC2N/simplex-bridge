@@ -64,7 +64,7 @@ echo "[1/3] Installing websockets..."
 # Pin to the same version the bridge image ships so the client library
 # the bot uses matches the one its own healthcheck/setup code was tested
 # against. Override with WEBSOCKETS_VERSION= to track a different pin.
-WEBSOCKETS_VERSION="${WEBSOCKETS_VERSION:-17.0.1}"
+WEBSOCKETS_VERSION="${WEBSOCKETS_VERSION:-17.4}"
 # Prefer the venv's own pip so the install lands on the gateway's path.
 PIP=""
 if [ "$PY" != "python3" ]; then

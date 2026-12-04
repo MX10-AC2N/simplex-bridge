@@ -1,24 +1,21 @@
-FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
 
-# OCI labels — also set at build time via docker/metadata-action for versioned tags
-LABEL org.opencontainers.image.title="simplex-bridge"
-LABEL org.opencontainers.image.description="SimpleX Chat bot daemon — WebSocket API for Hermes Agent and messaging bots"
-LABEL org.opencontainers.image.vendor="MX10-AC2N"
-# This image REDISTRIBUTES the simplex-chat and simplexmq binaries, both of
-# which are AGPL-3.0. The label must describe the terms the shipped artifact
-# is actually under, not just this repo's own source license (GPL-3.0).
-# See the "Bundled third-party components" section in README.md.
-LABEL org.opencontainers.image.licenses="AGPL-3.0"
-LABEL org.opencontainers.image.url="https://github.com/MX10-AC2N/simplex-bridge"
-LABEL org.opencontainers.image.source="https://github.com/MX10-AC2N/simplex-bridge"
-LABEL org.opencontainers.image.documentation="https://github.com/MX10-AC2N/simplex-bridge#readme"
+# ── Stage 1: fetch and verify ─────────────────────────────────────────
+# Everything that needs curl and pip happens here, so neither ends up in the
+# runtime image. Each artifact is still SHA256-verified before it is copied
+# out, and the verification guards below are unchanged.
+FROM ${UBUNTU_IMAGE} AS fetch
 
-# SimpleX Chat uses the SMP protocol — no persistent user IDs, fully private
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        ca-certificates curl iproute2 python3 python3-pip socat tzdata && \
-    pip3 install --no-cache-dir --break-system-packages websockets==17.4 && \
+    apt-get install -y --no-install-recommends ca-certificates curl python3 python3-pip && \
     rm -rf /var/lib/apt/lists/*
+
+# websockets is pure Python, so --target gives a directory that the runtime
+# stage can copy as is. It goes to Ubuntu's /usr/local/lib/python3.12/dist-packages
+# (on sys.path for the system python3) — tied to 24.04's Python 3.12, which the
+# digest-pinned base fixes; the smoke job's healthcheck would fail loudly if not.
+RUN pip3 install --no-cache-dir --break-system-packages \
+        --target /opt/websockets websockets==17.4
 
 # Install gosu — Ubuntu equivalent of Alpine's su-exec (static Go binary)
 # 1.19 updates for Go vuln GO-2025-3956 (github.com/moby/sys/user).
@@ -56,14 +53,10 @@ RUN set -eux; \
     rm -f /tmp/gosu.SHA256SUMS /tmp/gosu-checksum.txt /tmp/gosu.line; \
     chmod +x /usr/local/bin/gosu
 
-# Create generic user — UID/GID are overridden at runtime via PUID/PGID
-# Use GID 911 as the build-time default (GID 1000 is taken on Ubuntu 24.04)
-RUN groupadd --system --gid 911 simplex && \
-    useradd --system --no-log-init --gid simplex --uid 911 --create-home simplex
-
-VOLUME ["/data"]
-
-# Install simplex-chat CLI binary (static Haskell binary)
+# Install simplex-chat CLI binary. NOT static: the upstream Ubuntu 24.04 build is
+# dynamically linked (ELF interpreter /lib64/ld-linux-x86-64.so.2) and needs the
+# glibc of its target distro, so the base image cannot be swapped for a musl or
+# older-glibc one without re-checking that the binary still starts.
 # Multi-arch: upstream publishes simplex-chat-ubuntu-24_04-{x86_64,aarch64}.
 # Each arch has its own SHA256 in the v7.1.4 release notes.
 ARG SIMPLEX_VERSION=v7.1.4
@@ -92,7 +85,51 @@ RUN set -eux; \
     chmod +x /usr/local/bin/simplex-chat && \
     simplex-chat --version
 
-EXPOSE 5225
+
+# ── Stage 2: runtime ──────────────────────────────────────────────────
+FROM ${UBUNTU_IMAGE}
+
+# OCI labels — also set at build time via docker/metadata-action for versioned tags
+LABEL org.opencontainers.image.title="simplex-bridge"
+LABEL org.opencontainers.image.description="SimpleX Chat bot daemon — WebSocket API for Hermes Agent and messaging bots"
+LABEL org.opencontainers.image.vendor="MX10-AC2N"
+# This image REDISTRIBUTES the simplex-chat and simplexmq binaries, both of
+# which are AGPL-3.0. The label must describe the terms the shipped artifact
+# is actually under, not just this repo's own source license (GPL-3.0).
+# See the "Bundled third-party components" section in README.md.
+LABEL org.opencontainers.image.licenses="AGPL-3.0"
+LABEL org.opencontainers.image.url="https://github.com/MX10-AC2N/simplex-bridge"
+LABEL org.opencontainers.image.source="https://github.com/MX10-AC2N/simplex-bridge"
+LABEL org.opencontainers.image.documentation="https://github.com/MX10-AC2N/simplex-bridge#readme"
+
+# Runtime needs only: ca-certificates, iproute2 (ss, used by the entrypoint),
+# python3 (healthcheck and first-run setup), socat (optional bridge), tzdata.
+# No curl, no pip: they only download/verify in the fetch stage.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates iproute2 python3 socat tzdata && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=fetch /opt/websockets /usr/local/lib/python3.12/dist-packages
+COPY --from=fetch /usr/local/bin/gosu /usr/local/bin/gosu
+COPY --from=fetch /usr/local/bin/simplex-chat /usr/local/bin/simplex-chat
+
+# Fail the build, not the first start, if the copied websockets does not land on
+# the interpreter's path (e.g. after a base-image move to another Python).
+RUN python3 -c "import websockets, sys; print('websockets', websockets.__version__)" && \
+    gosu --version && simplex-chat --version
+
+# Create generic user — UID/GID are overridden at runtime via PUID/PGID
+# Use GID 911 as the build-time default (GID 1000 is taken on Ubuntu 24.04)
+RUN groupadd --system --gid 911 simplex && \
+    useradd --system --no-log-init --gid simplex --uid 911 --create-home simplex
+
+VOLUME ["/data"]
+
+# No EXPOSE on purpose: the daemon binds 127.0.0.1:5225 only (hard-coded in
+# upstream runLocalTCPServer), so the port is unreachable from outside the
+# container and an EXPOSE line would suggest otherwise. Remote access is the
+# optional socat bridge (SIMPLEX_SOCAT_PORT), which has its own port.
 
 ENV SIMPLEX_DISPLAY_NAME="Simplex Bridge" \
     SIMPLEX_AUTO_ACCEPT=true \

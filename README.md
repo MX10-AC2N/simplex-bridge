@@ -88,11 +88,12 @@ moves with `main`.
 | `SIMPLEX_AUTO_ACCEPT` | true | Automatic contact acceptance; re-applied on every start (`false` switches it off on an existing address) |
 | `SIMPLEX_FILES_ENABLED` | true | Enable file transfers |
 | `SIMPLEX_MARK_READ` | true | Automatically mark messages as read |
-| `SIMPLEX_TOR` | false | Enable the SimpleX Tor option |
+| `SIMPLEX_TOR` | false | Pass `-x`: route **all** traffic through a SOCKS5 proxy at `127.0.0.1:9050`. The image ships no Tor client; without one listening there the container starts but cannot reach any server |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | WebSocket startup timeout (seconds) |
 | `SIMPLEX_FILES_DIR` | `/data/received_files` | Directory used by the CLI for received attachments (`--files-folder`) |
 | `SIMPLEX_DNS_CHECK_HOST` | smp5.simplex.im | DNS preflight hostname |
 | `SIMPLEX_SOCAT_PORT` | unset | Optional socat listener port |
+| `SIMPLEX_SOCAT_BIND` | `0.0.0.0` | IPv4 address the socat listener binds to (only used with `SIMPLEX_SOCAT_PORT`) |
 | `SIMPLEX_BOT_COMMANDS` | unset | Bot command menu in SimpleX syntax |
 | `PUID` | 99 | Daemon user ID |
 | `PGID` | 100 | Daemon group ID |
@@ -260,6 +261,16 @@ Do not drop the three `--cap-add` entries: the entrypoint needs them to chown
 The Unraid template does not set these options either (its `ExtraParams` is
 empty), so add them there if you want the same protection.
 
+### What ends up in `daemon.log`
+
+The daemon's WebSocket server logs every command it receives
+(`received command <corrId> : <cmd>`, upstream `apps/simplex-chat/Server.hs`),
+and the entrypoint redirects the daemon's output to `/data/daemon.log`. That
+file therefore contains the text of the commands your client sends, including
+message bodies, and it sits in the `/data` volume that you back up. Treat the
+volume as sensitive, exclude `daemon.log` from backups you share, and note that
+past 10 MB it is trimmed to its last 1 MB at startup, and an hourly job truncates it once it exceeds 10 MB.
+
 ### SOCAT Warning
 
 If `SIMPLEX_SOCAT_PORT` is enabled, socat can expose an unauthenticated
@@ -274,9 +285,12 @@ Do not expose the WebSocket API directly to the Internet.
 The default setup needs none of this: leave `SIMPLEX_SOCAT_PORT` unset and
 clients on the same host reach `ws://127.0.0.1:5225` directly.
 
-If you do enable socat, know what it binds. The bridge runs
-`socat TCP-LISTEN:<port>` with no bind address, so it listens on **every
-interface**. Under `network_mode: host` (the `docker-compose.yml` default) that
+If you do enable socat, know what it binds. By default the bridge listens on
+`0.0.0.0`, i.e. **every interface**; set `SIMPLEX_SOCAT_BIND` to a single IPv4
+address (for example the host's LAN IP) to narrow it. The firewall options
+below remain advisable either way.
+
+Historically the bridge ran `socat TCP-LISTEN:<port>` with no bind address. Under `network_mode: host` (the `docker-compose.yml` default) that
 means every interface of the host, and Docker ignores `ports:` / `-p` in host
 mode, so `-p 127.0.0.1:...` cannot narrow it. Restrict it with one of the
 options below. These recipes are adapted from the upstream project, which

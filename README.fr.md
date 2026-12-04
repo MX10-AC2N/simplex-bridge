@@ -91,11 +91,12 @@ Prenez la ligne `Digest:` du haut, pas celle d'une plateforme. Évitez
 | `SIMPLEX_AUTO_ACCEPT` | true | Acceptation automatique des contacts ; réappliquée à chaque démarrage (`false` la désactive sur une adresse existante) |
 | `SIMPLEX_FILES_ENABLED` | true | Activer les transferts de fichiers |
 | `SIMPLEX_MARK_READ` | true | Marquer les messages comme lus |
-| `SIMPLEX_TOR` | false | Activer l'option Tor de SimpleX |
+| `SIMPLEX_TOR` | false | Passe `-x` : fait transiter **tout** le trafic par un proxy SOCKS5 sur `127.0.0.1:9050`. L'image n'embarque aucun client Tor ; sans proxy à cette adresse, le conteneur démarre mais n'atteint aucun serveur |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | Timeout de démarrage WebSocket (secondes) |
 | `SIMPLEX_FILES_DIR` | `/data/received_files` | Dossier utilisé par le CLI pour les pièces jointes reçues (`--files-folder`) |
 | `SIMPLEX_DNS_CHECK_HOST` | smp5.simplex.im | Hôte du précontrôle DNS |
 | `SIMPLEX_SOCAT_PORT` | non définie | Port d'écoute socat optionnel |
+| `SIMPLEX_SOCAT_BIND` | `0.0.0.0` | Adresse IPv4 d'écoute de socat (uniquement avec `SIMPLEX_SOCAT_PORT`) |
 | `SIMPLEX_BOT_COMMANDS` | non définie | Menu de commandes bot (syntaxe SimpleX) |
 | `PUID` | 99 | UID de l'utilisateur du démon |
 | `PGID` | 100 | GID du groupe du démon |
@@ -265,6 +266,17 @@ propriétaire de `/data` et d'utilisateur, sans quoi le conteneur échoue au
 démarrage. Le template Unraid ne les définit pas non plus (son `ExtraParams`
 est vide) : ajoutez-les-y pour obtenir la même protection.
 
+### Ce qui finit dans `daemon.log`
+
+Le serveur WebSocket du daemon journalise chaque commande reçue
+(`received command <corrId> : <cmd>`, upstream `apps/simplex-chat/Server.hs`),
+et l'entrypoint redirige la sortie du daemon vers `/data/daemon.log`. Ce
+fichier contient donc le texte des commandes envoyées par votre client, corps
+des messages compris, et il se trouve dans le volume `/data` que vous
+sauvegardez. Traitez ce volume comme sensible et excluez `daemon.log` des
+sauvegardes que vous partagez. Au-delà de 10 Mo il est ramené à son dernier
+1 Mo au démarrage, et une tâche horaire le tronque dès qu'il dépasse 10 Mo.
+
 ### Avertissement SOCAT
 
 Si `SIMPLEX_SOCAT_PORT` est activé, socat peut exposer un listener sans
@@ -280,9 +292,12 @@ La configuration par défaut n'a besoin de rien de tout cela : laissez
 `SIMPLEX_SOCAT_PORT` non défini et les clients du même hôte joignent
 `ws://127.0.0.1:5225` directement.
 
-Si vous activez socat, sachez sur quoi il écoute. Le pont lance
-`socat TCP-LISTEN:<port>` sans adresse de bind : il écoute sur **toutes les
-interfaces**. Sous `network_mode: host` (défaut de `docker-compose.yml`), cela
+Si vous activez socat, sachez sur quoi il écoute. Par défaut le pont écoute
+sur `0.0.0.0`, soit **toutes les interfaces** ; définissez `SIMPLEX_SOCAT_BIND`
+sur une seule adresse IPv4 (par exemple l'IP LAN de l'hôte) pour le restreindre.
+Les options de pare-feu ci-dessous restent conseillées dans tous les cas.
+
+Historiquement, le pont lançait `socat TCP-LISTEN:<port>` sans adresse de bind. Sous `network_mode: host` (défaut de `docker-compose.yml`), cela
 signifie toutes les interfaces de l'hôte, et Docker ignore `ports:` / `-p` en
 mode hôte : `-p 127.0.0.1:...` ne peut donc rien restreindre. Utilisez l'une des
 options ci-dessous. Ces recettes sont adaptées du projet amont, qui les avait

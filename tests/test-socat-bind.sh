@@ -30,12 +30,21 @@ ck() {
     else FAIL=$((FAIL + 1)); echo "  ✗ $1"; fi
 }
 
+# Run a command and record pass/fail. Taking the command as arguments (instead of
+# `cmd; ck ... $?`) keeps the status inside one `if`, which newer ShellChecks
+# (SC2319) insist on.
+t() {
+    local desc="$1"
+    shift
+    if "$@"; then ck "$desc" 0; else ck "$desc" 1; fi
+}
+
 # Runs the block in a subshell (it calls `exit 1` on bad input).
 run_block() {
     rm -f "$WORK/socat.args"
     (
         PATH="$WORK/bin:$PATH"
-        # shellcheck disable=SC2317  # called by the sourced block
+        # shellcheck disable=SC2317,SC2329  # called by the sourced block
         port_listening() { return 0; }
         # shellcheck disable=SC1091
         . "$WORK/block.sh"
@@ -52,22 +61,23 @@ run_block() {
 echo "--- default: explicit 0.0.0.0, warned as all-interfaces ---"
 rc=$(SIMPLEX_SOCAT_PORT=5226 run_block)
 ck "default starts" "$rc"
-grep -q 'bind=0.0.0.0' "$WORK/socat.args" 2>/dev/null; ck "default passes bind=0.0.0.0" $?
-grep -q 'ALL interfaces' "$WORK/out"; ck "default warns it is every interface" $?
+t "default passes bind=0.0.0.0" grep -q 'bind=0.0.0.0' "$WORK/socat.args" 2>/dev/null
+t "default warns it is every interface" grep -q 'ALL interfaces' "$WORK/out"
 
 echo "--- SIMPLEX_SOCAT_BIND pins the listen address ---"
 rc=$(SIMPLEX_SOCAT_PORT=5226 SIMPLEX_SOCAT_BIND=192.168.1.10 run_block)
 ck "pinned address starts" "$rc"
-grep -q 'TCP-LISTEN:5226,bind=192.168.1.10,' "$WORK/socat.args" 2>/dev/null; ck "pinned address reaches socat" $?
+t "pinned address reaches socat" grep -q 'TCP-LISTEN:5226,bind=192.168.1.10,' "$WORK/socat.args" 2>/dev/null
 if grep -q 'ALL interfaces' "$WORK/out"; then rc=1; else rc=0; fi
 ck "no all-interfaces warning when pinned" "$rc"
-grep -q '192.168.1.10:5226' "$WORK/out"; ck "warning names the real address" $?
+t "warning names the real address" grep -q '192.168.1.10:5226' "$WORK/out"
 
 echo "--- invalid bind refused, socat never started ---"
 for bad in 'localhost' '0.0.0.0;id' '::' '1.2.3' ''; do
     [ -z "$bad" ] && continue
     rc=$(SIMPLEX_SOCAT_PORT=5226 SIMPLEX_SOCAT_BIND="$bad" run_block)
-    [ "$rc" != "0" ] && [ ! -f "$WORK/socat.args" ]; ck "rejects '$bad'" $?
+    if [ "$rc" != "0" ] && [ ! -f "$WORK/socat.args" ]; then ok=0; else ok=1; fi
+    ck "rejects '$bad'" "$ok"
 done
 
 echo

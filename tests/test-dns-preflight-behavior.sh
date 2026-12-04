@@ -56,6 +56,15 @@ ck() {
     else FAIL=$((FAIL + 1)); echo "  ✗ $1"; fi
 }
 
+# Run a command and record pass/fail. Taking the command as arguments (instead of
+# `cmd; ck ... $?`) keeps the status inside one `if`, which newer ShellChecks
+# (SC2319) insist on.
+t() {
+    local desc="$1"
+    shift
+    if "$@"; then ck "$desc" 0; else ck "$desc" 1; fi
+}
+
 # Subshell: the block calls `exit 1`. Prints REACHED_AFTER_BLOCK if it falls through.
 run_block() {
     : > "$WORK/gosu.log"
@@ -76,30 +85,30 @@ getent_calls() { grep -c ' getent ' "$WORK/gosu.log"; }
 echo "--- lookup succeeds ---"
 rc=$(FAKE_DNS_FAILS=0 run_block)
 ck "continues to daemon startup" "$rc"
-grep -q REACHED_AFTER_BLOCK "$WORK/out"; ck "falls through the block" $?
-grep -q '^99:100 getent ahostsv4 smp5.simplex.im' "$WORK/gosu.log"; ck "lookup runs as PUID:PGID" $?
+t "falls through the block" grep -q REACHED_AFTER_BLOCK "$WORK/out"
+t "lookup runs as PUID:PGID" grep -q '^99:100 getent ahostsv4 smp5.simplex.im' "$WORK/gosu.log"
 
 echo "--- lookup fails twice, third attempt works ---"
 rc=$(FAKE_DNS_FAILS=2 run_block)
 ck "recovers and continues" "$rc"
-[ "$(getent_calls)" = "3" ]; ck "retried up to 3 times" $?
+t "retried up to 3 times" test "$(getent_calls)" = "3"
 
 echo "--- lookup always fails ---"
 rc=$(FAKE_DNS_FAILS=99 run_block)
-[ "$rc" = "1" ]; ck "exits 1" $?
-grep -q 'DNS RESOLUTION FAILED' "$WORK/out"; ck "fatal diagnostic printed" $?
+t "exits 1" test "$rc" = "1"
+t "fatal diagnostic printed" grep -q 'DNS RESOLUTION FAILED' "$WORK/out"
 if grep -q REACHED_AFTER_BLOCK "$WORK/out"; then rc=1; else rc=0; fi
 ck "daemon startup is NOT reached" "$rc"
-[ "$(getent_calls)" = "3" ]; ck "gave up after exactly 3 attempts" $?
+t "gave up after exactly 3 attempts" test "$(getent_calls)" = "3"
 
 echo "--- custom host honoured ---"
 rc=$(SIMPLEX_DNS_CHECK_HOST=example.invalid run_block)
-grep -q ' getent ahostsv4 example.invalid' "$WORK/gosu.log"; ck "SIMPLEX_DNS_CHECK_HOST is the host looked up" $?
+t "SIMPLEX_DNS_CHECK_HOST is the host looked up" grep -q ' getent ahostsv4 example.invalid' "$WORK/gosu.log"
 
 echo "--- resolver file unreadable by the daemon user ---"
 rc=$(FAKE_UNREADABLE=1 run_block)
-[ "$rc" = "1" ]; ck "exits 1" $?
-[ "$(getent_calls)" = "0" ]; ck "no lookup attempted" $?
+t "exits 1" test "$rc" = "1"
+t "no lookup attempted" test "$(getent_calls)" = "0"
 
 echo
 echo "=== RESULT: $PASS passed, $FAIL failed ==="

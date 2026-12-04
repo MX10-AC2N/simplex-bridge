@@ -12,6 +12,7 @@ updates:
   # (requirements.txt / pyproject.toml) and this repo has none — the only
   # Python dependency is a `pip3 install` line inside the Dockerfile, which
   # Dependabot cannot parse. Adding a "pip" entry here fails every run with
-  # `dependency_file_not_found`. Bump that pin by hand in the Dockerfile; the
+  # `dependency_file_not_found`. base-refresh.yml opens a monthly PR for that pin
+  # and the base-image digest; the
   # same applies to the simplex-chat binary, whose upstream release publishes a
   # SHA256 that must be updated in step with the version.

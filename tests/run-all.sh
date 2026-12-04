@@ -88,6 +88,9 @@ PYTHON_FILES=()
 for file in \
     healthcheck.py \
     tests/test-setup-userid.py \
+    tests/test-healthcheck.py \
+    tests/test-refresh-pins.py \
+    .github/scripts/refresh_pins.py \
     tests/ss_from_proc.py \
     tests/check-docs.py
 do
@@ -184,6 +187,14 @@ else
     skip_test "tests/test-dns-preflight.sh not found"
 fi
 
+if [[ -f tests/test-dns-preflight-behavior.sh ]]; then
+    run_test \
+        "DNS preflight behaviour" \
+        bash tests/test-dns-preflight-behavior.sh
+else
+    skip_test "tests/test-dns-preflight-behavior.sh not found"
+fi
+
 # --------------------------------------------------
 # 7. Port readiness regression
 # --------------------------------------------------
@@ -212,6 +223,14 @@ if [[ -f tests/test-files-dir-order.sh ]]; then
         bash tests/test-files-dir-order.sh
 else
     skip_test "tests/test-files-dir-order.sh not found"
+fi
+
+if [[ -f tests/test-socat-bind.sh ]]; then
+    run_test \
+        "socat listen address" \
+        bash tests/test-socat-bind.sh
+else
+    skip_test "tests/test-socat-bind.sh not found"
 fi
 
 if [[ -f tests/test-files-dir.sh ]]; then
@@ -257,6 +276,22 @@ fi
 # --------------------------------------------------
 
 step "First-run setup regression"
+
+if [[ -f tests/test-refresh-pins.py ]]; then
+    run_test \
+        "Pin refresh script" \
+        python3 -I tests/test-refresh-pins.py
+else
+    skip_test "Pin refresh test not found"
+fi
+
+if [[ -f tests/test-healthcheck.py ]]; then
+    run_test \
+        "Healthcheck" \
+        python3 -I tests/test-healthcheck.py
+else
+    skip_test "Healthcheck test not found"
+fi
 
 if [[ -f tests/test-setup-userid.py ]]; then
     run_test \

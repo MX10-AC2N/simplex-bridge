@@ -348,6 +348,55 @@ if pinned and len(digests) == 1:
     if remote:
         check(remote == want, f"Pinned digest is what GHCR resolves {pinned.group(1)} to (F-13)")
 
+# ══ Lot 3 documentation/pin checks ══
+# F-15: the image and the standalone installer must pin the same websockets.
+_img = re.search(r"websockets==(\d+(?:\.\d+)*)", dockerfile)
+_inst = re.search(r'WEBSOCKETS_VERSION:-(\d+(?:\.\d+)*)',
+                  (ROOT / "install-websockets.sh").read_text())
+check(_img and _inst and _img.group(1) == _inst.group(1),
+      f"websockets pin agrees: Dockerfile {_img and _img.group(1)} vs installer {_inst and _inst.group(1)} (F-15)")
+
+# F-19: the loopback-only daemon must not be advertised with EXPOSE.
+check(not re.search(r"^EXPOSE\b", dockerfile, re.M),
+      "Dockerfile has no EXPOSE line (F-19)")
+
+# F-21: the simplex-chat binary is dynamically linked.
+check("static Haskell" not in dockerfile,
+      "Dockerfile does not call simplex-chat a static binary (F-21)")
+
+# F-18 / F-20: documented caveats (both languages).
+for _name in ("README.md", "README.fr.md"):
+    _t = (ROOT / _name).read_text()
+    check("daemon.log" in _t and "received command" in _t,
+          f"{_name} documents that daemon.log records commands (F-18)")
+    check("127.0.0.1:9050" in _t, f"{_name} documents the SIMPLEX_TOR proxy (F-20)")
+check("127.0.0.1:9050" in entrypoint, "Entrypoint announces the SOCKS5 proxy for SIMPLEX_TOR (F-20)")
+
+# F-16: curl and pip are build-time only. Split the Dockerfile at its last FROM.
+_runtime = dockerfile.rsplit("\nFROM ", 1)[-1]
+_froms = re.findall(r"^FROM (\S+)", dockerfile, re.M)
+check(len(_froms) == 2 and len(set(_froms)) == 1 and _froms[0] == "${UBUNTU_IMAGE}",
+      f"Dockerfile has a fetch stage and a runtime stage on the same pinned base ({_froms}) (F-16)")
+_runtime_apt = re.search(r"apt-get install -y --no-install-recommends\s*\\\n((?:\s+[^\n]*\\\n)*\s+[^\n]*)", _runtime)
+check(_runtime_apt and not re.search(r"\b(curl|python3-pip|pip3?)\b", _runtime_apt.group(1)),
+      "Runtime stage apt-get installs neither curl nor pip (F-16)")
+check(re.search(r"^ARG UBUNTU_IMAGE=ubuntu:24\.04@sha256:[0-9a-f]{64}$", dockerfile.splitlines()[0]),
+      "Dockerfile line 1 is the digest-pinned base (what base-refresh.yml rewrites) (F-16/F-23)")
+_code = "\n".join(l for l in dockerfile.splitlines() if not l.lstrip().startswith("#"))
+check(_code.count("test -s /tmp/gosu.line") == 1
+      and len(re.findall(r"sha256sum -c", _code)) == 2,
+      "gosu test -s guard and both sha256sum checks survive the multi-stage split (invariants 3-5)")
+
+# F-23: the refresh workflow must edit files (the old one opened an empty PR)
+# and every pin it rewrites must also be a pin the tests know about.
+_refresh = all_workflows.get(workflow_dir / "base-refresh.yml", "")
+check("refresh_pins.py base-digest" in _refresh and "refresh_pins.py websockets" in _refresh,
+      "base-refresh.yml runs the pin-rewriting script (F-23)")
+check("SIMPLEX_VERSION" in _refresh and "refresh_pins.py simplex" not in _refresh,
+      "base-refresh.yml only reports simplex-chat, never rewrites its pin (F-23)")
+_ws_pins = set(re.findall(r"websockets==(\d+(?:\.\d+)*)", dockerfile + (ROOT / ".github/workflows/ws-validation.yml").read_text()))
+check(len(_ws_pins) == 1, f"Dockerfile and ws-validation.yml pin the same websockets ({sorted(_ws_pins)}) (F-15/F-23)")
+
 if errors:
     print(f"\n{len(errors)} check(s) failed.")
     sys.exit(1)

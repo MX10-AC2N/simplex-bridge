@@ -1,9 +1,15 @@
-name: Base image refresh
+name: Pin refresh
 
-# S5 mitigation: the Dockerfile pins ubuntu:24.04 by digest, so CVE fixes in
-# the base image never flow until someone re-pins. This workflow checks
-# monthly whether upstream moved and, if so, opens a PR updating the pin.
-# The digest pin itself is kept — we automate re-pinning, not floating tags.
+# The Dockerfile pins the Ubuntu base image by digest and the Python client by
+# version, so upstream fixes never flow until someone re-pins. Once a month
+# this workflow checks both and, when either moved, opens ONE pull request that
+# edits the pins (via .github/scripts/refresh_pins.py, covered by
+# tests/test-refresh-pins.py). Nothing is merged or published by it: the PR is
+# the review point and CI builds the image from it.
+#
+# simplex-chat itself is only REPORTED, never bumped: its two SHA256 values must
+# come from the official release notes for both architectures, which a person
+# has to read and confirm.
 
 on:
   schedule:
@@ -15,61 +21,108 @@ permissions:
   pull-requests: write
 
 jobs:
-  refresh-pin:
+  refresh-pins:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Resolve current ubuntu:24.04 digest
-        id: digest
-        run: |
-          set -euo pipefail
-          # Use buildx, which is preinstalled on ubuntu-latest. The previous
-          # `skopeo inspect` had no install step and skopeo is NOT on the
-          # runner, so this step failed and left `digest` empty — which then
-          # either errored the comparison or produced a PR with a blank
-          # "new" digest. `set -e` makes any future failure loud instead of
-          # silently yielding an empty variable.
-          CURRENT=$(docker buildx imagetools inspect ubuntu:24.04 \
-            --format '{{.Manifest.Digest}}')
-          if [ -z "$CURRENT" ]; then
-            echo "::error::could not resolve ubuntu:24.04 digest (empty result)"
-            exit 1
-          fi
-          echo "digest=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "Upstream ubuntu:24.04 digest: $CURRENT"
-
-      - name: Extract pinned digest from Dockerfile
-        id: pinned
-        run: |
-          set -euo pipefail
-          PINNED=$(awk 'NR==1 {match($0, /@sha256:[0-9a-f]+/); print substr($0, RSTART+8, RLENGTH-8)}' Dockerfile)
-          if [ -z "$PINNED" ]; then
-            echo "::error::could not parse a @sha256: pin from line 1 of the Dockerfile"
-            exit 1
-          fi
-          echo "pinned=$PINNED" >> "$GITHUB_OUTPUT"
-          echo "Pinned digest in Dockerfile: $PINNED"
-
-      - name: Open PR when the digest moved
-        if: steps.digest.outputs.digest != steps.pinned.outputs.pinned
+      - name: Resolve upstream versions
+        id: up
         env:
-          NEW_DIGEST: ${{ steps.digest.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # buildx is preinstalled on ubuntu-latest; skopeo is not. `set -e`
+          # keeps a failed lookup from yielding an empty variable.
+          BASE=$(docker buildx imagetools inspect ubuntu:24.04 \
+            --format '{{.Manifest.Digest}}')
+          if ! printf '%s' "$BASE" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::could not resolve ubuntu:24.04 digest (got: '$BASE')"
+            exit 1
+          fi
+
+          # info.version is the newest NON-prerelease on PyPI.
+          WS=$(curl -fsSL https://pypi.org/pypi/websockets/json |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')
+          if ! printf '%s' "$WS" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+            echo "::error::unexpected websockets version from PyPI: '$WS'"
+            exit 1
+          fi
+
+          SX=$(gh api repos/simplex-chat/simplex-chat/releases/latest --jq .tag_name)
+          {
+            echo "base=$BASE"
+            echo "websockets=$WS"
+            echo "simplex=$SX"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream: ubuntu:24.04=$BASE websockets=$WS simplex-chat=$SX"
+
+      - name: Rewrite pins that moved
+        id: edit
+        env:
+          NEW_BASE: ${{ steps.up.outputs.base }}
+          NEW_WS: ${{ steps.up.outputs.websockets }}
+        run: |
+          set -euo pipefail
+          # Full "sha256:..." on both sides: comparing the bare hex of the
+          # Dockerfile with buildx's prefixed output would always differ and
+          # open a no-op PR every month.
+          OLD_BASE=$(grep -oE '^ARG UBUNTU_IMAGE=ubuntu:24\.04@sha256:[0-9a-f]{64}' Dockerfile | sed 's/.*@//')
+          OLD_WS=$(grep -oE 'websockets==[0-9.]+' Dockerfile | head -1 | sed 's/.*==//')
+          if [ -z "$OLD_BASE" ] || [ -z "$OLD_WS" ]; then
+            echo "::error::could not read current pins from the Dockerfile"
+            exit 1
+          fi
+
+          {
+            echo "old_base=$OLD_BASE"
+            echo "old_ws=$OLD_WS"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$OLD_BASE" != "$NEW_BASE" ]; then
+            python3 .github/scripts/refresh_pins.py base-digest "$NEW_BASE"
+          fi
+          if [ "$OLD_WS" != "$NEW_WS" ]; then
+            python3 .github/scripts/refresh_pins.py websockets "$NEW_WS"
+          fi
+          git diff --stat
+
+      - name: Report simplex-chat release (not changed here)
+        env:
+          LATEST: ${{ steps.up.outputs.simplex }}
+        run: |
+          set -euo pipefail
+          CURRENT=$(sed -n 's/^ARG SIMPLEX_VERSION=//p' Dockerfile)
+          if [ "$CURRENT" != "$LATEST" ]; then
+            MSG="simplex-chat $LATEST is out (Dockerfile pins $CURRENT). Bump SIMPLEX_VERSION and BOTH architecture SHA256 values from the official release notes by hand."
+            echo "::warning::$MSG"
+            echo "### simplex-chat update available" >> "$GITHUB_STEP_SUMMARY"
+            echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Open the pull request
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          branch: chore/base-image-refresh
+          branch: chore/pin-refresh
           delete-branch: true
-          title: "chore: refresh ubuntu:24.04 base image digest"
+          title: "chore: refresh base image digest and websockets pin"
           body: |
-            Automated monthly base-image refresh (`.github/workflows/base-refresh.yml`).
+            Automated monthly refresh (`.github/workflows/base-refresh.yml`).
 
-            Upstream `ubuntu:24.04` digest changed:
+            | pin | before | after |
+            |---|---|---|
+            | `ubuntu:24.04` digest | `${{ steps.edit.outputs.old_base }}` | `${{ steps.up.outputs.base }}` |
+            | `websockets` | `${{ steps.edit.outputs.old_ws }}` | `${{ steps.up.outputs.websockets }}` |
 
-            - old: `sha256:${{ steps.pinned.outputs.pinned }}`
-            - new: `${{ steps.digest.outputs.digest }}`
+            Rows with equal values did not change. `simplex-chat` is never bumped
+            here; see the workflow summary for whether a newer release exists.
 
-            This updates the digest pin on Dockerfile line 1 so CVE fixes in the
-            base image flow into builds. Review, merge, and let CI publish.
-          commit-message: "chore: refresh ubuntu:24.04 base image digest to ${{ steps.digest.outputs.digest }}"
-          add-paths: Dockerfile
+            Review the diff and let CI build and smoke-test the image before
+            merging. A PR opened with the default `GITHUB_TOKEN` does not start
+            other workflows by itself: close and reopen it to run CI.
+          commit-message: "chore: refresh base image digest and websockets pin"
+          add-paths: |
+            Dockerfile
+            install-websockets.sh
+            .github/workflows/ws-validation.yml

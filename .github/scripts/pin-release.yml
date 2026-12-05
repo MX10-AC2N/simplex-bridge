@@ -1,0 +1,103 @@
+name: Pin release
+
+# After a release tag has been built and published by docker-publish.yml, open
+# ONE pull request that points the shipped install files at it: the digest in
+# docker-compose.yml and the version in the Unraid template and READMEs. It
+# replaces the manual `docker buildx imagetools inspect` + copy step.
+#
+# Nothing is merged or published here. The PR is the review point, and the
+# script (tests/test-pin-release.py) refuses to run unless CHANGELOG.md already
+# has a dated section for the tag, so an undescribed release never gets pinned.
+
+on:
+  workflow_run:
+    workflows: ["Docker Build and Publish"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to pin, e.g. v1.6.0"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  pin:
+    # Only for a successful run on a release tag (for tag pushes, head_branch
+    # carries the tag name), or a manual dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the tag
+        id: tag
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          TAG="${DISPATCH_TAG:-$RUN_TAG}"
+          # The tag comes from an event payload: accept only a plain release tag.
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::notice::'$TAG' is not a plain vX.Y.Z release tag; nothing to pin"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tag.outputs.skip == 'false'
+        with:
+          ref: main
+
+      - name: Resolve the published digest
+        id: digest
+        if: steps.tag.outputs.skip == 'false'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Top-level digest of the multi-arch index: the one the compose pin uses.
+          D=$(docker buildx imagetools inspect "ghcr.io/mx10-ac2n/simplex-bridge:$TAG" \
+            --format '{{.Manifest.Digest}}')
+          if ! printf '%s' "$D" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::could not resolve ghcr.io/mx10-ac2n/simplex-bridge:$TAG (got '$D')"
+            exit 1
+          fi
+          echo "digest=$D" >> "$GITHUB_OUTPUT"
+
+      - name: Rewrite the pins
+        if: steps.tag.outputs.skip == 'false'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: python3 .github/scripts/pin_release.py "$TAG" "$DIGEST"
+
+      - name: Open the pull request
+        if: steps.tag.outputs.skip == 'false'
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: chore/pin-release
+          delete-branch: true
+          title: "chore: pin ${{ steps.tag.outputs.tag }}"
+          body: |
+            Automated follow-up to the `${{ steps.tag.outputs.tag }}` release
+            (`.github/workflows/pin-release.yml`).
+
+            - `docker-compose.yml` now pins `${{ steps.digest.outputs.digest }}`
+            - the Unraid template and both READMEs name `${{ steps.tag.outputs.tag }}`
+
+            Review, then merge. A PR opened with the default `GITHUB_TOKEN` does
+            not start other workflows by itself: close and reopen it to run CI.
+          commit-message: "chore: pin ${{ steps.tag.outputs.tag }} (${{ steps.digest.outputs.digest }})"
+          add-paths: |
+            docker-compose.yml
+            templates/simplex-bridge.xml
+            README.md
+            README.fr.md

@@ -5,6 +5,8 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
+## [v1.6.1] - 2026-12-05
+
 ### Changed
 
 - `simplex-chat` bumped from v7.1.4 to **v7.1.5**. Both SHA256 values (amd64 and

@@ -66,7 +66,7 @@ régulièrement.
 ## Utiliser l'image publiée
 
 `docker-compose.yml` lance l'image publiée par ce fork, épinglée par digest
-(v1.5.1), sans build :
+(v1.6.0), sans build :
 
 ```bash
 docker compose pull

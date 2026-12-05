@@ -58,8 +58,8 @@ RUN set -eux; \
 # glibc of its target distro, so the base image cannot be swapped for a musl or
 # older-glibc one without re-checking that the binary still starts.
 # Multi-arch: upstream publishes simplex-chat-ubuntu-24_04-{x86_64,aarch64}.
-# Each arch has its own SHA256 in the v7.1.4 release notes.
-ARG SIMPLEX_VERSION=v7.1.4
+# Each arch has its own SHA256 in the v7.1.5 release notes.
+ARG SIMPLEX_VERSION=v7.1.5
 ARG TARGETARCH
 RUN set -eux; \
     arch="${TARGETARCH:-}"; \
@@ -73,10 +73,10 @@ RUN set -eux; \
     case "$arch" in \
       amd64) \
         asset="simplex-chat-ubuntu-24_04-x86_64"; \
-        sha="15a64d3fe75782900b3686aed0f635569b1f3526c47139ff30ac1ce1a50189ca" ;; \
+        sha="c390d77490a8233ef7ddd83c755258df5b2f8b91e80da77847f70a74dc39e26d" ;; \
       arm64) \
         asset="simplex-chat-ubuntu-24_04-aarch64"; \
-        sha="424d9b8c2e46abc221be190475c9d5a71c78b779791f722de1a25325a1b15e5f" ;; \
+        sha="508ea0c8f98eaa3b44fcc3250e085909d4ba46655f040404cac637f29d238365" ;; \
       *) echo "no simplex-chat binary for arch '$arch'" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /usr/local/bin/simplex-chat \

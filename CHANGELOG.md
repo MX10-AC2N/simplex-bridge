@@ -5,6 +5,14 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `simplex-chat` bumped from v7.1.4 to **v7.1.5**. Both SHA256 values (amd64 and
+  arm64) were taken from the official v7.1.5 release notes and match an
+  independent download of each binary. No file the bridge depends on changed
+  upstream between the two tags (`bots/`, `Options.hs`, `Bot.hs`,
+  `Library/Commands.hs`, `apps/simplex-chat/Server.hs`).
+
 ## [v1.6.0] - 2026-12-05
 
 This release closes the 25 findings of the security and compliance audit

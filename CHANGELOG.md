@@ -5,6 +5,27 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-12-05
+
+This release closes the 25 findings of the security and compliance audit
+(F-01 to F-25). The details are in the entries below.
+
+### Upgrade notes
+
+- **`SIMPLEX_AUTO_ACCEPT` is now applied on every start.** Before, it was only
+  read on the first start, so `false` had no effect on an existing install. If
+  you had set it to `false` and relied on the old behaviour, check your
+  contacts: auto-accept is now really switched off.
+- **`SIMPLEX_BOT_COMMANDS` is validated before it is sent.** A malformed value
+  now stops the first-run setup with an `ERROR` instead of being passed to the
+  daemon unchecked.
+- **New optional variable `SIMPLEX_SOCAT_BIND`** (default `0.0.0.0`, so nothing
+  changes unless you set it).
+- **The image is now built in two stages** and no longer contains `curl` or
+  `pip`. The Dockerfile no longer has an `EXPOSE` line.
+- `docker-compose.yml` pins the published image by digest. To build locally, use
+  `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
+
 ### Added
 
 - CI: a `hadolint` job gates the build (it caught two real findings, fixed

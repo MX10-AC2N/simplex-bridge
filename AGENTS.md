@@ -14,7 +14,7 @@ The solution is split into two decoupled repositories communicating over a local
    - Manages persistent identity & SQLite DB in private volume `simplex-data`.
    - Stores incoming attachments in `simplex-inbox` (`/data/received_files`, `umask 0022` so HA can read them) and outgoing staging files in `simplex-outbox`.
    - Enforces DNS preflight (`getent ahostsv4`), port readiness checks, and container hardening (`no-new-privileges:true`, minimal capabilities `CHOWN`, `SETUID`, `SETGID`).
-   - Validates the WebSocket contract via `tests/ws-validate.py` (`T01`–`T13`) and `tests/run-all.sh`.
+   - Validates the WebSocket contract via `tests/ws-validate.py` (`T01`–`T14`) and `tests/run-all.sh`.
 
 2. **`SimpleX-Chat_HA`** (Home Assistant Custom Component + Lovelace Frontend):
    - Connects to `simplex-bridge` via `custom_components/simplex/websocket_client.py` using correlated RPC commands (`{"corrId": "...", "cmd": "..."}`) and asynchronous event streaming.
@@ -24,7 +24,7 @@ The solution is split into two decoupled repositories communicating over a local
 ### Invariants Agents MUST Preserve
 - **Never** expose the unauthenticated WebSocket API publicly or remove the `127.0.0.1` default binding.
 - **Never** mount `simplex-data` into Home Assistant; only `simplex-inbox` (`:ro`) and `simplex-outbox` may be shared.
-- **Never** break the RPC correlation contract (`corrId` + `cmd` string mode) tested by `T01`–`T13` in `simplex-bridge/tests/ws-validate.py`.
+- **Never** break the RPC correlation contract (`corrId` + `cmd` string mode) tested by `T01`–`T14` in `simplex-bridge/tests/ws-validate.py`.
 - **Always** initialize/re-subscribe to the SimpleX CLI asynchronous event stream (`/_start`) upon WebSocket connection and reconnection.
 
 ---

@@ -81,7 +81,9 @@ RUN set -eux; \
     esac; \
     curl -fsSL -o /usr/local/bin/simplex-chat \
       "https://github.com/simplex-chat/simplex-chat/releases/download/${SIMPLEX_VERSION}/${asset}"; \
-    echo "${sha}  /usr/local/bin/simplex-chat" | sha256sum -c -; \
+    printf '%s  %s\n' "${sha}" /usr/local/bin/simplex-chat > /tmp/simplex-chat.sha256; \
+    sha256sum -c /tmp/simplex-chat.sha256; \
+    rm -f /tmp/simplex-chat.sha256; \
     chmod +x /usr/local/bin/simplex-chat && \
     simplex-chat --version
 
@@ -156,4 +158,4 @@ STOPSIGNAL SIGTERM
 # the process is live and accepting connections.
 # Falls back to TCP port check if Python websockets is unavailable.
 HEALTHCHECK --start-period=10s --interval=30s --timeout=10s --retries=3 \
-  CMD python3 /healthcheck.py
+  CMD ["python3", "/healthcheck.py"]

@@ -5,8 +5,24 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- CI: a `hadolint` job gates the build (it caught two real findings, fixed
+  below), `actionlint` runs inside `run-all.sh`, and `check-docs.py` now fails
+  on any action not pinned by commit SHA.
+- CI: `pin-release.yml` opens a PR after a release tag is published, pointing
+  the compose digest, Unraid template and READMEs at it
+  (`.github/scripts/pin_release.py`, `tests/test-pin-release.py`). It refuses a
+  tag with no dated CHANGELOG section.
+- Validation: T14 in `tests/ws-validate.py` checks, against the real daemon,
+  that both `/_address_settings` payloads used by the entrypoint (auto-accept
+  on and off) are accepted, and restores the original state.
+
 ### Fixed
 
+- Dockerfile (hadolint DL4006, DL3025): the `simplex-chat` checksum no longer
+  goes through a pipe (same `sha256sum -c`, same hash, written to a file as
+  for `gosu`), and `HEALTHCHECK` uses the JSON form.
 - **F-06**: `SECURITY.md` linked to `README.md#securing-the-socat-port`, a
   section that no longer existed, and told readers to run
   `docker buildx imagetools inspect` against the upstream image

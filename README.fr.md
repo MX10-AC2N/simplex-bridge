@@ -28,7 +28,7 @@ Les images Docker sont publiées sur GitHub Container Registry :
 - Durcissement sécurité Docker (capabilities retirées, no-new-privileges), appliqué
   par le fichier Compose à l'exécution et non par l'image (voir plus bas).
 - Images multi-architectures (AMD64 et ARM64).
-- Suite de validation WebSocket automatisée (T01–T13) certifiant tout ce dont
+- Suite de validation WebSocket automatisée (T01–T14) certifiant tout ce dont
   l'intégration Home Assistant dépend.
 
 ## Démarrage rapide

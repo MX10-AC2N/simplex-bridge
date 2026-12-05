@@ -1,7 +1,7 @@
 
 services:
   simplex-bridge:
-    # Pinned by digest to the v1.6.0 release (the multi-arch image index),
+    # Pinned by digest to the v1.6.1 release (the multi-arch image index),
     # not :latest (moves with main) nor a bare tag (a tag can be re-pushed).
     # No `build:` here on purpose: compose names a locally built image after
     # `image:`, and a @sha256: reference is not a valid build name. For a
@@ -9,7 +9,7 @@ services:
     #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
     # To upgrade: docker buildx imagetools inspect ghcr.io/mx10-ac2n/simplex-bridge:<tag>
     # and copy the top-level "Digest:" line here.
-    image: ghcr.io/mx10-ac2n/simplex-bridge@sha256:b1c028372070a965c58e0ec508e3d85ce0fadaa58b800dd562565a874ecfee13
+    image: ghcr.io/mx10-ac2n/simplex-bridge@sha256:45346ab73cf011544c0f44309df5d32369459ad570a0b3eeeab42c0ef92ceb05
     container_name: simplex-bridge
     # Home Assistant must also use network_mode: host on this same Linux host.
     # Both containers then reach the CLI via ws://127.0.0.1:5225.

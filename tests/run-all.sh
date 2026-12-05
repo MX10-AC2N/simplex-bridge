@@ -90,6 +90,8 @@ for file in \
     tests/test-setup-userid.py \
     tests/test-healthcheck.py \
     tests/test-refresh-pins.py \
+    tests/test-pin-release.py \
+    .github/scripts/pin_release.py \
     .github/scripts/refresh_pins.py \
     tests/ss_from_proc.py \
     tests/check-docs.py
@@ -144,6 +146,18 @@ for path in sys.argv[1:]:
 
 else
     skip_test "PyYAML not installed"
+fi
+
+# --------------------------------------------------
+# 4b. GitHub Actions lint
+# --------------------------------------------------
+
+step "Workflow lint"
+
+if command -v actionlint >/dev/null 2>&1; then
+    run_test "actionlint" actionlint
+else
+    skip_test "actionlint not installed"
 fi
 
 # --------------------------------------------------
@@ -276,6 +290,14 @@ fi
 # --------------------------------------------------
 
 step "First-run setup regression"
+
+if [[ -f tests/test-pin-release.py ]]; then
+    run_test \
+        "Release pin script" \
+        python3 -I tests/test-pin-release.py
+else
+    skip_test "Release pin test not found"
+fi
 
 if [[ -f tests/test-refresh-pins.py ]]; then
     run_test \

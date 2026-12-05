@@ -397,6 +397,28 @@ check("SIMPLEX_VERSION" in _refresh and "refresh_pins.py simplex" not in _refres
 _ws_pins = set(re.findall(r"websockets==(\d+(?:\.\d+)*)", dockerfile + (ROOT / ".github/workflows/ws-validation.yml").read_text()))
 check(len(_ws_pins) == 1, f"Dockerfile and ws-validation.yml pin the same websockets ({sorted(_ws_pins)}) (F-15/F-23)")
 
+# ══ CI automation checks ══
+# Every third-party action must be pinned by commit SHA (SECURITY.md claims it).
+_unpinned = []
+for _p, _t in all_workflows.items():
+    for _m in re.finditer(r"^\s*(?:-\s*)?uses:\s*(\S+)", _t, re.M):
+        _ref = _m.group(1)
+        if _ref.startswith("./"):
+            continue
+        if not re.search(r"@[0-9a-f]{40}$", _ref):
+            _unpinned.append(f"{_p.name}: {_ref}")
+check(not _unpinned, f"every workflow action is pinned by commit SHA (unpinned: {_unpinned or 'none'})")
+
+_tests_wf = all_workflows.get(workflow_dir / "tests.yml", "")
+check("hadolint/hadolint-action@" in _tests_wf, "tests.yml lints the Dockerfile with hadolint")
+check("actionlint" in _tests_wf, "tests.yml installs actionlint so run-all.sh lints the workflows")
+_pin = all_workflows.get(workflow_dir / "pin-release.yml", "")
+check("pin_release.py" in _pin and "workflow_run" in _pin and "Docker Build and Publish" in _pin,
+      "pin-release.yml runs pin_release.py after the publish workflow")
+check("name: Docker Build and Publish" in workflow, "pin-release.yml's trigger names an existing workflow")
+check('"t14": test_t14_address_settings' in (ROOT / "tests/ws-validate.py").read_text(),
+      "ws-validate.py registers T14 (real-daemon address settings)")
+
 if errors:
     print(f"\n{len(errors)} check(s) failed.")
     sys.exit(1)

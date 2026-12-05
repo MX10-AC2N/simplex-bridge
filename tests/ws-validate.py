@@ -642,6 +642,59 @@ async def test_t11_create_invite(results):
             )
 
 
+async def test_t14_address_settings(results):
+    """T14 — Réglages de l'adresse du bot : /_address_settings contre le VRAI daemon.
+
+    Vérifie ce que le test unitaire de setup ne peut pas : que le CLI accepte les
+    deux payloads utilisés par l'entrypoint (auto-accept activé, puis désactivé =
+    sans clé autoAccept) et répond userContactLinkUpdated. Le payload initial est
+    toujours rétabli à la fin. FAIL seulement si le daemon REJETTE un payload ;
+    un état relu différent de l'attendu n'est qu'un avertissement (la forme exacte
+    de la relecture dépend de la version du CLI)."""
+    enable = '{"businessAddress": false, "autoAccept": {"acceptIncognito": false}}'
+    disable = '{"businessAddress": false}'
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+        data, raw = await rpc(ws, "/user")
+        uid = (resp_obj(data).get("user") or {}).get("userId") if data else None
+        if uid is None:
+            results["t14"].warn("userId introuvable via /user : test ignoré")
+            return
+
+        async def auto_accept_state():
+            d, r = await rpc(ws, "/show_address")
+            if d is None or resp_obj(d).get("type") != "userContactLink":
+                return None
+            return '"acceptIncognito"' in r
+
+        before = await auto_accept_state()
+        if before is None:
+            results["t14"].warn("aucune adresse (/show_address) : test ignoré")
+            return
+
+        notes = []
+        try:
+            for label, payload, expect in (("désactivation", disable, False),
+                                           ("réactivation", enable, True)):
+                d, r = await rpc(ws, f"/_address_settings {uid} {payload}")
+                if d is None or resp_obj(d).get("type") != "userContactLinkUpdated":
+                    results["t14"].fail(
+                        f"/_address_settings ({label}) non confirmé par userContactLinkUpdated : "
+                        + (chat_error_message(d) if d and is_chat_error(d) else r[:200] if d else "pas de réponse"))
+                    return
+                state = await auto_accept_state()
+                if state != expect:
+                    notes.append(f"{label} : état relu {state}, attendu {expect}")
+        finally:
+            # Rétablit l'état d'origine quoi qu'il arrive.
+            restore = enable if before else disable
+            await rpc(ws, f"/_address_settings {uid} {restore}")
+
+        if notes:
+            results["t14"].warn("payloads acceptés mais " + " ; ".join(notes))
+        else:
+            results["t14"].ok("payloads de désactivation et de réactivation acceptés et relus")
+
+
 async def wait_for_contact(ws, wait_s):
     """Sonde /contacts régulièrement jusqu'à ce qu'un contact apparaisse
     (la connexion via lien d'invitation est asynchrone : confirmation via SMP).
@@ -1107,6 +1160,7 @@ TESTS = {
     "t07": "T07 Boucle de reconnexion (5 cycles)",
     "t10": "T10 List contacts (service HA)",
     "t11": "T11 Create invite (service HA)",
+    "t14": "T14 Réglages d'adresse du bot (auto-accept on/off, daemon réel)",
     "t12": "T12 Appairage interactif + ping + attente réponse",
     "t08": "T08 Stabilité longue durée",
     "t09": "T09 Flux entrant (évalué en tout dernier, sur tout le run) + champs CLI pour HA",
@@ -1147,6 +1201,7 @@ async def main():
         "t07": test_t07_reconnect_loop,
         "t10": test_t10_list_contacts,
         "t11": test_t11_create_invite,
+        "t14": test_t14_address_settings,
         "t12": test_t12_pairing_and_send,
         "t08": test_t08_stability_long_run,
         "t09": test_t09_eval_events,

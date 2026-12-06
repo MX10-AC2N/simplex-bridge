@@ -43,3 +43,10 @@
 - Le WARN T12 est un artefact de fenêtrage (réponse après 90 s), pas un défaut.
 - T13 valide la réplique du mapping HA contre la sérialisation CLI, pas le code
   HA installé — la validation finale se fait côté intégration.
+## Hors baseline (ajout postérieur, non certifié)
+
+Les résultats ci-dessus sont figés (CLI 7.1.4.0, T01–T14). Depuis, la suite
+compte T15 (réactions), T16 (vocaux) et T17 (groupes) — voir
+`docs/T15-T17-validation-spec.md`. Aucun run réel n'a encore été certifié pour
+ces trois tests ni pour le CLI 7.1.5 : une nouvelle baseline sera ajoutée
+séparément, sans modifier celle-ci.

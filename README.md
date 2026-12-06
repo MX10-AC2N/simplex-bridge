@@ -26,7 +26,7 @@ Docker images are published to GitHub Container Registry:
 - Docker security hardening (dropped capabilities, no-new-privileges), applied by
   the Compose file at run time rather than by the image (see below).
 - Multi-architecture images (AMD64 and ARM64).
-- Automated WebSocket validation suite (T01–T14) certifying everything the
+- Automated WebSocket validation suite (T01–T17) certifying everything the
   Home Assistant integration relies on.
 
 ## Quick Start
@@ -87,7 +87,7 @@ moves with `main`.
 | `SIMPLEX_DISPLAY_NAME` | SimpleX Bridge | Bot display name |
 | `SIMPLEX_AUTO_ACCEPT` | true | Automatic contact acceptance; re-applied on every start (`false` switches it off on an existing address) |
 | `SIMPLEX_FILES_ENABLED` | true | Enable file transfers |
-| `SIMPLEX_MARK_READ` | true | Automatically mark messages as read |
+| `SIMPLEX_MARK_READ` | true | Automatically mark messages as read. Set `false` if Home Assistant should show unread counters |
 | `SIMPLEX_TOR` | false | Pass `-x`: route **all** traffic through a SOCKS5 proxy at `127.0.0.1:9050`. The image ships no Tor client; without one listening there the container starts but cannot reach any server |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | WebSocket startup timeout (seconds) |
 | `SIMPLEX_FILES_DIR` | `/data/received_files` | Directory used by the CLI for received attachments (`--files-folder`) |

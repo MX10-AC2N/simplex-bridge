@@ -5,6 +5,24 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Validation: T15 (reactions), T16 (voice messages) and T17 (groups) in
+  `tests/ws-validate.py`, per `docs/T15-T17-validation-spec.md`. They observe
+  what the real CLI emits and only assert fields documented by SimpleX
+  (`bots/api/EVENTS.md`); human steps (react, send a voice, invite to a group)
+  run only with `--extra-wait N` (workflow input `extra_wait`), otherwise they
+  are reported as WARN. New options: `--extra-wait`, `--frames-out`,
+  `--voice-dir`, `--voice-dir-daemon`, `--daemon-container`, `--group-steps`.
+  `tests/test-ws-validate-t15-t17.py` checks the test logic against a mock
+  daemon (it does not prove the real CLI accepts the commands).
+- No certified baseline exists yet for CLI v7.1.5 nor for T15-T17.
+
+### Changed
+
+- AGENTS.md brought in line with the code (baseline v1.6.1 / CLI 7.1.5,
+  T01-T17, roadmap without multi-profile).
+
 ## [v1.6.1] - 2026-12-05
 
 ### Changed

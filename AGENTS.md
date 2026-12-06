@@ -1,7 +1,8 @@
 # AGENTS.md — Roadmap & Specifications for `simplex-bridge` & `SimpleX-Chat_HA`
 
 > **Purpose**: Actionable engineering instructions for AI coding agents (Claude Code, Codex, Cursor, Copilot, etc.) working across `MX10-AC2N/simplex-bridge` and `MX10-AC2N/SimpleX-Chat_HA`.
-> **Baseline**: Audited against `simplex-bridge` (v1.5.1 / SimpleX CLI 7.1.4.0) and `SimpleX-Chat_HA` (HA 2025.8+).
+> **Certified validation baseline**: `12 PASS / 1 WARN / 0 FAIL` on CLI 7.1.4.0 (immutable, see `simplex-bridge/docs/validation-baseline.md`). No certified baseline yet for CLI 7.1.5 nor for `T15`–`T17`.
+> **Baseline**: Audited against `simplex-bridge` (v1.6.1 / SimpleX CLI 7.1.5) and `SimpleX-Chat_HA` (HA 2025.8+).
 
 ---
 
@@ -14,7 +15,7 @@ The solution is split into two decoupled repositories communicating over a local
    - Manages persistent identity & SQLite DB in private volume `simplex-data`.
    - Stores incoming attachments in `simplex-inbox` (`/data/received_files`, `umask 0022` so HA can read them) and outgoing staging files in `simplex-outbox`.
    - Enforces DNS preflight (`getent ahostsv4`), port readiness checks, and container hardening (`no-new-privileges:true`, minimal capabilities `CHOWN`, `SETUID`, `SETGID`).
-   - Validates the WebSocket contract via `tests/ws-validate.py` (`T01`–`T14`) and `tests/run-all.sh`.
+   - Validates the WebSocket contract via `tests/ws-validate.py` (`T01`–`T17`) and `tests/run-all.sh`.
 
 2. **`SimpleX-Chat_HA`** (Home Assistant Custom Component + Lovelace Frontend):
    - Connects to `simplex-bridge` via `custom_components/simplex/websocket_client.py` using correlated RPC commands (`{"corrId": "...", "cmd": "..."}`) and asynchronous event streaming.
@@ -24,12 +25,16 @@ The solution is split into two decoupled repositories communicating over a local
 ### Invariants Agents MUST Preserve
 - **Never** expose the unauthenticated WebSocket API publicly or remove the `127.0.0.1` default binding.
 - **Never** mount `simplex-data` into Home Assistant; only `simplex-inbox` (`:ro`) and `simplex-outbox` may be shared.
-- **Never** break the RPC correlation contract (`corrId` + `cmd` string mode) tested by `T01`–`T14` in `simplex-bridge/tests/ws-validate.py`.
+- **Never** break the RPC correlation contract (`corrId` + `cmd` string mode) tested by `T01`–`T07` and `T10`–`T12` in `simplex-bridge/tests/ws-validate.py`.
 - **Always** initialize/re-subscribe to the SimpleX CLI asynchronous event stream (`/_start`) upon WebSocket connection and reconnection.
 
 ---
 
 ## 2. Priority Task Backlog for AI Agents
+
+> **Status of the tasks below** (verified against the repositories; the tasks themselves are unchanged):
+> `P0.1` done (`1.txt` is gone) · `P0.2` done (CI `frontend` job runs `git diff --exit-code` on the card bundle) · `P2.1` done (`entrypoint.sh` prints a warning when `SIMPLEX_SOCAT_PORT` is set) · `P1.3` open (no run certifies `13 PASS`) · `P1.4` open (no `services.py` yet; service handlers still live in `__init__.py`) · `P2.2` open (FR-only dashboards remain; the HA repo still has `README_fr.md` while the bridge has `README.fr.md`).
+> Direction set by the maintainer: **no multi-profile support**; the integration instead covers **groups, reactions and voice messages** (section 4).
 
 Execute tasks in priority order (`P0` → `P2`). Run the relevant test suite after every task.
 
@@ -134,10 +139,29 @@ python3 tests/ws-validate.py --url ws://127.0.0.1:5225
 
 ### In `SimpleX-Chat_HA`
 ```bash
-pytest tests/
+python3 -m unittest discover -s tests -v   # the HA repo uses unittest + tests/ha_stubs.py, not pytest
 npm --prefix frontend/messenger ci && npm --prefix frontend/messenger run build
 git diff --exit-code custom_components/simplex/cards/
 ```
+
+---
+
+## 4. Roadmap: Groups, Reactions, Voice Messages
+
+Specification of the real-daemon checks: `docs/T15-T17-validation-spec.md` (same file in both repositories).
+
+| Area | Bridge (`tests/ws-validate.py`) | Integration (`SimpleX-Chat_HA`) |
+|---|---|---|
+| Reactions | `T15`: receive (human step) then `/_reaction` on/off, re-injecting the captured reaction object | event `simplex_reaction_received`, service `simplex.send_reaction` |
+| Voice | `T16`: send `voice` content with `duration`, receive and download, check file permissions | `file_info.duration` in message events, service `simplex.send_voice` |
+| Groups | `T17`: observe documented group events (`joinedGroupMember`, `leftMember`, `deletedMember`, `memberRole`, `groupUpdated`, `receivedGroupInvitation`, `userJoinedGroup`) | event `simplex_group_member_changed` |
+
+Rules for agents:
+- The human steps of `T15`–`T17` only run with `--extra-wait N`; without it they are reported as `WARN`, never as `PASS`.
+- Do not assert a wire format that no real capture confirms. The exact emoji reaction JSON, the voice send syntax/codec and `/_join` are **unconfirmed** until a real 7.1.5 run (`--frames-out`, anonymize before committing).
+- `tests/data/documented_event_frames.json` in the HA repo is synthetic (built from the official docs). Replace it with anonymized real captures once available.
+- Group-management commands (invite, role change, remove) and member mentions are not implemented: read the official `COMMANDS.md` first, then add a test in the bridge before any service in HA.
+- `SIMPLEX_MARK_READ=false` is required for Home Assistant to show unread counters.
 
 ### Updating `AGENTS.md`
 - **Do not** rewrite tasks, alter architectural invariants, or reorder priorities on your own.

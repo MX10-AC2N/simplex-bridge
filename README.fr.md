@@ -28,7 +28,7 @@ Les images Docker sont publiées sur GitHub Container Registry :
 - Durcissement sécurité Docker (capabilities retirées, no-new-privileges), appliqué
   par le fichier Compose à l'exécution et non par l'image (voir plus bas).
 - Images multi-architectures (AMD64 et ARM64).
-- Suite de validation WebSocket automatisée (T01–T14) certifiant tout ce dont
+- Suite de validation WebSocket automatisée (T01–T17) certifiant tout ce dont
   l'intégration Home Assistant dépend.
 
 ## Démarrage rapide
@@ -90,7 +90,7 @@ Prenez la ligne `Digest:` du haut, pas celle d'une plateforme. Évitez
 | `SIMPLEX_DISPLAY_NAME` | SimpleX Bridge | Nom affiché du bot |
 | `SIMPLEX_AUTO_ACCEPT` | true | Acceptation automatique des contacts ; réappliquée à chaque démarrage (`false` la désactive sur une adresse existante) |
 | `SIMPLEX_FILES_ENABLED` | true | Activer les transferts de fichiers |
-| `SIMPLEX_MARK_READ` | true | Marquer les messages comme lus |
+| `SIMPLEX_MARK_READ` | true | Marquer les messages comme lus. Mettre `false` pour que Home Assistant affiche les compteurs de non-lus |
 | `SIMPLEX_TOR` | false | Passe `-x` : fait transiter **tout** le trafic par un proxy SOCKS5 sur `127.0.0.1:9050`. L'image n'embarque aucun client Tor ; sans proxy à cette adresse, le conteneur démarre mais n'atteint aucun serveur |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | Timeout de démarrage WebSocket (secondes) |
 | `SIMPLEX_FILES_DIR` | `/data/received_files` | Dossier utilisé par le CLI pour les pièces jointes reçues (`--files-folder`) |

@@ -15,6 +15,9 @@ on:
       incoming_wait:
         description: "Fenêtre pour répondre au ping depuis le téléphone (secondes)"
         default: "99"
+      extra_wait:
+        description: "Secondes par étape humaine de T15-T17 (réactions, vocal, groupes) ; 0 = non jouées"
+        default: "0"
 
 concurrency:
   group: ws-validation-${{ github.ref }}
@@ -60,12 +63,16 @@ jobs:
           DURATION: ${{ inputs.duration || 60 }}
           CONTACT_WAIT: ${{ inputs.contact_wait || 90 }}
           INCOMING_WAIT: ${{ inputs.incoming_wait || 90 }}
+          EXTRA_WAIT: ${{ inputs.extra_wait || 0 }}
         run: |
           python3 tests/ws-validate.py \
             --url ws://127.0.0.1:5225 \
             --duration "$DURATION" \
             --contact-wait "$CONTACT_WAIT" \
-            --incoming-wait "$INCOMING_WAIT"
+            --incoming-wait "$INCOMING_WAIT" \
+            --extra-wait "$EXTRA_WAIT" \
+            --daemon-container simplex-bridge \
+            --frames-out ws-frames.json
 
       - name: Export bridge logs
         if: always()
@@ -77,6 +84,14 @@ jobs:
         with:
           name: bridge-logs
           path: bridge-logs.txt
+          if-no-files-found: ignore
+
+      - name: Upload observed frames (anonymize before publishing)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ws-frames
+          path: ws-frames.json
           if-no-files-found: ignore
 
       - name: Teardown

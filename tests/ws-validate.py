@@ -82,6 +82,11 @@ import sys
 import time
 import uuid
 import argparse
+import math
+import shutil
+import struct
+import tempfile
+import wave
 
 try:
     import websockets
@@ -112,6 +117,8 @@ PROBE = {"mode": None, "cmd": None, "last_invite": None, "contacts": []}
 EVENTS = []          # frames reçus sur la connexion d'écoute dédiée (toute la suite)
 LISTENER_TASK = None
 INVITE_PUBLISHED = False
+PAIR = {}            # état du contact appairé par T12 : contact_id, ping_item_id, events_idx
+CAPTURED = {}        # frames brutes observées par T15-T17, écrites par --frames-out
 
 
 # Types de contenu SYSTÈME générés automatiquement à la connexion (CLI v7).
@@ -783,6 +790,15 @@ async def test_t12_pairing_and_send(results):
             )
             return
         notes.append(f"ping envoyé à @{recipient} (vérifiez la réception sur le téléphone)")
+        # état partagé pour T15-T17 (cible des réactions, chatRef du contact)
+        # NB : rpc() renvoie (data, raw) ; ici sent_ok = data, sent_data = raw.
+        PAIR["events_idx"] = len(EVENTS)
+        for item_id, cid in extract_sent_items(sent_ok):
+            PAIR.setdefault("ping_item_id", item_id)
+            if cid is not None:
+                PAIR.setdefault("contact_id", cid)
+        if PAIR.get("contact_id") is None:
+            PAIR["contact_id"] = await lookup_contact_id(ws, recipient)
 
         # --- attente d'une VRAIE réponse utilisateur, avec compte à rebours
         window = ARGS.incoming_wait
@@ -1119,6 +1135,675 @@ async def test_t13_replay(results):
 
 # ---------------------------------------------------------------- rapport
 
+# ================================================================ T15-T17
+# Réactions, messages vocaux, groupes. Spécification : docs/T15-T17-validation-spec.md
+#
+# Principe : OBSERVER avant d'affirmer. Les assertions portent sur ce que la
+# doc officielle (bots/api/EVENTS.md, COMMANDS.md) documente — le champ `type`,
+# la présence des objets — jamais sur un format deviné. Les trames observées
+# sont conservées (--frames-out) pour remplacer les trames de test de
+# l'intégration par de vraies captures.
+#
+# Étapes humaines : elles ne tournent que si --extra-wait > 0 (secondes par
+# étape). Avec 0 (défaut, donc en CI sur push), elles sont signalées WARN
+# « non jouée » sans attente : la suite ne rallonge pas.
+
+FILE_EVENT_WAIT = 30                      # s d'observation des événements de fichier
+OUTBOX_IN_CONTAINER = "/config/simplex_outbox"
+
+# Champs que la doc documente pour chaque événement de groupe (voir la spec §5).
+GROUP_EVENT_REQUIRED = {
+    "receivedGroupInvitation": ("groupInfo",),
+    "userJoinedGroup": ("groupInfo",),
+    "joinedGroupMember": ("groupInfo", "member"),
+    "memberRole": ("groupInfo", "byMember", "member", "fromRole", "toRole"),
+    "leftMember": ("groupInfo", "member"),
+    "deletedMember": ("groupInfo", "byMember", "deletedMember"),
+    "groupUpdated": ("fromGroup", "toGroup"),
+}
+GROUP_STEPS_ALL = ["invite", "join", "message", "role", "rename", "leave", "remove"]
+GROUP_STEPS_DEFAULT = ["invite", "message", "role", "rename"]
+# étape -> (types d'événement attendus, consigne affichée)
+GROUP_STEP_DEFS = {
+    "invite": ({"receivedGroupInvitation", "userJoinedGroup"},
+               "INVITEZ LE BOT dans un groupe (le test tentera de rejoindre le groupe)"),
+    "join": ({"joinedGroupMember"}, "FAITES REJOINDRE un autre membre dans ce groupe"),
+    "message": ({"newChatItems"}, "ÉCRIVEZ un message dans ce groupe"),
+    "role": ({"memberRole"}, "CHANGEZ LE RÔLE d'un membre (le bot lui-même convient)"),
+    "rename": ({"groupUpdated"}, "RENOMMEZ le groupe"),
+    "leave": ({"leftMember"}, "FAITES QUITTER le groupe à un membre"),
+    "remove": ({"deletedMember"}, "RETIREZ un membre du groupe"),
+}
+
+
+def as_dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def resp_of(raw):
+    """Champ `resp` d'une frame brute (dict), ou {}."""
+    try:
+        obj = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return as_dict(as_dict(obj).get("resp"))
+
+
+def chat_item_of(entry):
+    """Entrée de chatItems[] -> (chatInfo, chatItem). Accepte le wrapper
+    {chatInfo, chatItem} de la CLI v7 et la forme plate."""
+    entry = as_dict(entry)
+    ci = entry.get("chatItem")
+    return as_dict(entry.get("chatInfo")), (ci if isinstance(ci, dict) else entry)
+
+
+def item_id_of(chat_item):
+    return chat_item.get("itemId") or as_dict(chat_item.get("meta")).get("itemId")
+
+
+def chat_dir_type(chat_item):
+    meta = as_dict(chat_item.get("meta"))
+    cd = meta.get("chatDir") if isinstance(meta.get("chatDir"), dict) else chat_item.get("chatDir")
+    return str(as_dict(cd).get("type") or "")
+
+
+def find_first(o, key):
+    """Première valeur de la clé `key` dans un objet JSON (parcours en profondeur)."""
+    if isinstance(o, dict):
+        if key in o:
+            return o[key]
+        for v in o.values():
+            found = find_first(v, key)
+            if found is not None:
+                return found
+    elif isinstance(o, list):
+        for v in o:
+            found = find_first(v, key)
+            if found is not None:
+                return found
+    return None
+
+
+def capture(name, raw):
+    """Garde une frame brute observée, pour --frames-out."""
+    if raw:
+        CAPTURED.setdefault(name, []).append(raw)
+
+
+def extract_sent_items(data):
+    """Réponse à un envoi -> [(item_id, contact_id)]. Sert à retenir l'itemId du
+    ping de T12 (cible de la réaction de T15) et l'identifiant numérique du contact."""
+    resp = resp_obj(data)
+    out = []
+    if resp.get("type") != "newChatItems":
+        return out
+    for entry in resp.get("chatItems") or []:
+        info, ci = chat_item_of(entry)
+        out.append((item_id_of(ci), as_dict(info.get("contact")).get("contactId")))
+    return out
+
+
+async def lookup_contact_id(ws, name):
+    data, _ = await rpc(ws, "/contacts")
+    for c in (resp_obj(data).get("contacts") or []):
+        c = as_dict(c)
+        inner = c if "localDisplayName" in c else as_dict(c.get("contact"))
+        if inner.get("localDisplayName") == name and inner.get("contactId") is not None:
+            return inner["contactId"]
+    return None
+
+
+# ---- attente d'événements -------------------------------------------------
+
+async def wait_for_event(types, window, start, predicate=None, label=None):
+    """Attend jusqu'à `window` s un événement CLI de type ∈ `types` présent dans
+    EVENTS à partir de l'index `start` (donc aussi ceux arrivés AVANT l'appel :
+    un humain en avance n'est pas pénalisé). Retourne (resp, raw) ou (None, None)."""
+    deadline = time.monotonic() + window
+    idx = start
+    last_mark = None
+    while True:
+        while idx < len(EVENTS):
+            raw = EVENTS[idx]
+            idx += 1
+            resp = resp_of(raw)
+            if resp.get("type") in types and (predicate is None or predicate(resp)):
+                return resp, raw
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, None
+        mark = int(remaining // 10) * 10
+        if label and mark != last_mark:
+            print(f"   ⏳ {int(remaining)} s — {label}", flush=True)
+            last_mark = mark
+        await asyncio.sleep(min(1.0, remaining))
+
+
+def base_events_idx():
+    """Index d'EVENTS à partir duquel chercher les actions humaines : le moment
+    du ping de T12 (ou le début si T12 n'a pas tourné)."""
+    return PAIR.get("events_idx") or 0
+
+
+def finish(r, fails, warns, oks):
+    """Verdict d'un test : FAIL > WARN > PASS, détails = toutes les lignes."""
+    lines = [f"❌ {m}" for m in fails] + [f"⚠️ {m}" for m in warns] + [f"✅ {m}" for m in oks]
+    text = "\n".join(lines)
+    if fails:
+        r.fail(text)
+    elif warns:
+        r.warn(text)
+    else:
+        r.ok(text)
+
+
+# ---- constructeurs de commandes (syntaxe : bots/api/COMMANDS.md) -------------
+
+def reaction_cmd(contact_id, item_id, reaction, on):
+    """/_reaction <chatRef> <chatItemId> on|off <json(reaction)>"""
+    return (f"/_reaction @{contact_id} {item_id} {'on' if on else 'off'} "
+            f"{json.dumps(reaction, separators=(',', ':'))}")
+
+
+def voice_cmd(chat_ref, path, duration):
+    """/_send <chatRef> json <messages composés>, contenu `voice` (durée en s)."""
+    composed = [{"fileSource": {"filePath": path},
+                 "msgContent": {"type": "voice", "text": "", "duration": duration},
+                 "mentions": {}}]
+    return f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'))}"
+
+
+def text_cmd(chat_ref, text):
+    composed = [{"msgContent": {"type": "text", "text": text}, "mentions": {}}]
+    return f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'))}"
+
+
+# ---- T15 : réactions ---------------------------------------------------------
+
+def reaction_info(resp):
+    """Champs utiles d'un événement/réponse chatItemReaction (forme documentée :
+    reaction = {chatInfo, chatReaction = {chatDir, chatItem, sentAt, reaction}})."""
+    cr = as_dict(as_dict(resp.get("reaction")).get("chatReaction"))
+    target = as_dict(cr.get("chatItem"))
+    if isinstance(target.get("chatItem"), dict):
+        target = target["chatItem"]
+    return {
+        "added": resp.get("added"),
+        "reaction": cr.get("reaction"),
+        "item_id": item_id_of(target),
+        "dir": str(as_dict(cr.get("chatDir")).get("type") or ""),
+    }
+
+
+def check_reaction_response(data, expect_added):
+    """Réponse à /_reaction -> (niveau, texte)."""
+    if data is None:
+        return "fail", "pas de réponse corrélée"
+    if is_chat_error(data):
+        return "fail", f"erreur CLI : {chat_error_message(data)}"
+    resp = resp_obj(data)
+    if resp.get("type") != "chatItemReaction":
+        return "fail", f"type de réponse inattendu : {resp.get('type')!r}"
+    if resp.get("added") is not expect_added:
+        return "fail", f"added={resp.get('added')!r}, attendu {expect_added}"
+    return "ok", ""
+
+
+async def test_t15_reactions(results):
+    """T15 — Réactions : réception (humain) puis envoi (automatique).
+    A : le téléphone réagit au ping -> événement chatItemReaction (added true
+        puis false). L'objet `reaction` reçu est capturé : il lève l'inconnue U1
+        (forme exacte d'une réaction emoji).
+    B : le bot envoie /_reaction on puis off en RÉINJECTANT cet objet tel quel
+        (aucun format emoji n'est supposé) et vérifie la réponse."""
+    r = results["t15"]
+    if not PAIR.get("contact_id") or not PAIR.get("ping_item_id"):
+        r.warn("aucun contact appairé ou itemId du ping inconnu (T12 n'a pas abouti) — rien à tester")
+        return
+    fails, warns, oks = [], [], []
+    reaction, target_id = None, PAIR["ping_item_id"]
+
+    if ARGS.extra_wait <= 0:
+        warns.append("A (réception) non jouée : étape humaine, --extra-wait 0")
+    else:
+        print(f"   >>> RÉAGISSEZ au message « ping de validation » avec un emoji (fenêtre "
+              f"{ARGS.extra_wait} s)", flush=True)
+        resp, raw = await wait_for_event(
+            {"chatItemReaction"}, ARGS.extra_wait, base_events_idx(),
+            predicate=lambda x: x.get("added") is True
+            and not reaction_info(x)["dir"].lower().endswith("snd"),
+            label="réagissez au ping")
+        if resp is None:
+            warns.append("A : aucune réaction reçue dans la fenêtre")
+        else:
+            capture("t15_reaction_added", raw)
+            info = reaction_info(resp)
+            if not info["reaction"]:
+                fails.append("A : événement chatItemReaction sans objet `reaction` documenté")
+            else:
+                reaction = info["reaction"]
+                if info["item_id"] is not None:
+                    target_id = info["item_id"]
+                if info["item_id"] == PAIR["ping_item_id"]:
+                    oks.append(f"A : réaction reçue sur le ping (itemId {info['item_id']}) : "
+                               f"{json.dumps(reaction, ensure_ascii=False)}")
+                else:
+                    warns.append(f"A : réaction reçue sur un autre message que le ping "
+                                 f"(itemId {info['item_id']} ≠ {PAIR['ping_item_id']}) ; "
+                                 f"utilisé pour B")
+                print("   >>> RETIREZ maintenant votre réaction", flush=True)
+                gone, raw = await wait_for_event(
+                    {"chatItemReaction"}, ARGS.extra_wait, base_events_idx(),
+                    predicate=lambda x: x.get("added") is False
+                    and not reaction_info(x)["dir"].lower().endswith("snd"),
+                    label="retirez la réaction")
+                if gone is None:
+                    warns.append("A : retrait de la réaction non observé (added=false)")
+                else:
+                    capture("t15_reaction_removed", raw)
+                    oks.append("A : retrait observé (added=false)")
+
+    if reaction is None:
+        warns.append("B (envoi) non joué : aucun objet `reaction` capturé du téléphone")
+        finish(r, fails, warns, oks)
+        return
+
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+        for on in (True, False):
+            data, raw = await rpc(ws, reaction_cmd(PAIR["contact_id"], target_id, reaction, on),
+                                  timeout=ARGS.timeout * 2)
+            capture(f"t15_send_{'on' if on else 'off'}", raw)
+            level, text = check_reaction_response(data, on)
+            label = "on" if on else "off"
+            if level == "ok":
+                oks.append(f"B : /_reaction {label} accepté (réponse chatItemReaction, "
+                           f"added={on})")
+            else:
+                fails.append(f"B : /_reaction {label} — {text}")
+                if on:
+                    break          # inutile de retirer ce qui n'a pas été ajouté
+    finish(r, fails, warns, oks)
+
+
+# ---- T16 : messages vocaux ---------------------------------------------------
+
+async def make_test_audio(directory, name="t16", seconds=2):
+    """Génère un court signal sinusoïdal. Retourne (chemin, durée, codec).
+    AAC en .m4a via ffmpeg si présent (le format lu par les apps mobiles) ;
+    sinon WAV PCM en Python pur (le CLI accepte l'envoi, mais la lecture côté
+    app n'est alors pas garantie : le codec est rappelé dans le résultat)."""
+    os.makedirs(directory, exist_ok=True)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        path = os.path.join(directory, f"{name}.m4a")
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+            f"sine=frequency=440:duration={seconds}", "-c:a", "aac", path,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        await proc.communicate()
+        if proc.returncode == 0 and os.path.exists(path) and os.path.getsize(path) > 0:
+            return path, seconds, "aac/m4a"
+    path = os.path.join(directory, f"{name}.wav")
+    rate = 8000
+    pcm = b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * n / rate)))
+                   for n in range(rate * seconds))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return path, seconds, "pcm/wav"
+
+
+async def transcode(src, ext, codec):
+    """Convertit `src` via ffmpeg (matrice de codecs U4). Retourne le chemin ou None."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    dst = os.path.splitext(src)[0] + "." + ext
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, "-y", "-loglevel", "error", "-i", src, "-c:a", codec, dst,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    await proc.communicate()
+    return dst if proc.returncode == 0 and os.path.exists(dst) else None
+
+
+async def stage_for_daemon(local_path):
+    """Rend le fichier lisible par le démon. Retourne le chemin tel que le démon
+    le voit. Démon en conteneur : `docker cp` dans le volume d'envoi
+    (--daemon-container) ; sinon --voice-dir-daemon donne l'équivalent du dossier
+    local vu du démon (volume partagé) ; à défaut, même chemin (démon local)."""
+    base = os.path.basename(local_path)
+    if ARGS.daemon_container:
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "cp", local_path, f"{ARGS.daemon_container}:{OUTBOX_IN_CONTAINER}/{base}",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError("docker cp a échoué : " + err.decode(errors="replace").strip()[:200])
+        return f"{OUTBOX_IN_CONTAINER}/{base}"
+    if ARGS.voice_dir_daemon:
+        return os.path.join(ARGS.voice_dir_daemon, base)
+    return local_path
+
+
+FILE_MISSING_RE = re.compile(r"not found|does not exist|doesn't exist|no such|cannot open|can't open",
+                             re.I)
+
+
+def voice_items_in(resp):
+    """Éléments `voice` d'un newChatItems : durée, direction, descripteur de fichier."""
+    out = []
+    if resp.get("type") != "newChatItems":
+        return out
+    for entry in resp.get("chatItems") or []:
+        info, ci = chat_item_of(entry)
+        mc = extract_msg_content(ci)
+        if mc.get("type") != "voice":
+            continue
+        meta = as_dict(ci.get("meta"))
+        file = as_dict(meta.get("itemFile")) or as_dict(ci.get("file"))
+        out.append({"item_id": item_id_of(ci), "duration": mc.get("duration"),
+                    "direction": chat_dir_type(ci), "file": file,
+                    "file_id": file.get("fileId")})
+    return out
+
+
+async def send_voice_and_check(ws, chat_ref, daemon_path, duration, label):
+    """Envoie un vocal et analyse la réponse -> (niveau, texte)."""
+    data, raw = await rpc(ws, voice_cmd(chat_ref, daemon_path, duration),
+                          timeout=ARGS.timeout * 3)
+    capture(f"t16_send_{label}", raw)
+    if data is None:
+        return "fail", "pas de réponse corrélée"
+    if is_chat_error(data):
+        msg = chat_error_message(data)
+        if FILE_MISSING_RE.search(msg):
+            return "warn", (f"le démon ne voit pas {daemon_path!r} (chemin non partagé : voir "
+                            f"--daemon-container / --voice-dir-daemon) — {msg}")
+        return "fail", f"erreur CLI : {msg}"
+    resp = resp_obj(data)
+    voices = voice_items_in(resp)
+    if not voices:
+        kinds = sorted({extract_msg_content(chat_item_of(e)[1]).get("type") or "?"
+                        for e in (resp.get("chatItems") or [])})
+        return "fail", (f"réponse {resp.get('type')!r} sans élément de type `voice` "
+                        f"(contenus : {kinds or 'aucun'})")
+    v = voices[0]
+    if v["duration"] != duration:
+        return "fail", f"durée du vocal {v['duration']!r}, attendu {duration}"
+    if not v["file"]:
+        return "warn", "vocal créé (type voice, durée OK) mais sans descripteur de fichier lisible"
+    return "ok", f"vocal accepté : type voice, durée {duration} s, fichier {v['file'].get('fileName')!r}"
+
+
+async def check_inbox_perms(path):
+    """Le fichier reçu est-il lisible par un autre utilisateur ? -> (bool|None, note)."""
+    mode = None
+    if ARGS.daemon_container:
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", ARGS.daemon_container, "stat", "-c", "%a", path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await proc.communicate()
+        if proc.returncode == 0:
+            try:
+                mode = int(out.decode().strip(), 8)
+            except ValueError:
+                mode = None
+    elif os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o777
+    if mode is None:
+        return None, "droits non vérifiés (fichier hors de portée : utilisez --daemon-container)"
+    return bool(mode & 0o004), f"mode {mode:03o}"
+
+
+async def test_t16_voice(results):
+    """T16 — Messages vocaux.
+    A (automatique) : envoi d'un vocal généré (2 s) avec le contenu `voice` ;
+      vérifie la réponse (type voice, durée, fichier) puis l'événement
+      sndFileCompleteXFTP. Avec --extra-wait > 0 : variante chemin relatif (U3)
+      et matrice de codecs ogg/mp3 (U4), purement informatives.
+    B (humain) : le téléphone envoie un vocal ; on observe si la CLI le télécharge
+      seule (U2 = automatique) ou s'il faut /fr <fileId> (U2 = explicite), puis
+      on contrôle les droits du fichier reçu."""
+    r = results["t16"]
+    if not PAIR.get("contact_id"):
+        r.warn("aucun contact appairé (T12 n'a pas abouti) — rien à tester")
+        return
+    fails, warns, oks = [], [], []
+    ref = f"@{PAIR['contact_id']}"
+    workdir = ARGS.voice_dir or os.path.join(tempfile.gettempdir(), "simplex-ws-validate")
+    try:
+        path, duration, codec = await make_test_audio(workdir, "t16")
+        daemon_path = await stage_for_daemon(path)
+    except Exception as e:  # noqa: BLE001 — environnement (ffmpeg/docker), pas le démon
+        r.warn(f"préparation du fichier audio impossible : {e}")
+        return
+    if codec != "aac/m4a":
+        warns.append(f"ffmpeg absent : vocal de test en {codec}, lecture côté app non garantie "
+                     f"(le CLI l'accepte quand même)")
+
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+        start = len(EVENTS)
+        level, text = await send_voice_and_check(ws, ref, daemon_path, duration, "main")
+        {"ok": oks, "warn": warns, "fail": fails}[level].append(f"A : {text}")
+        if level != "fail":
+            ev, raw = await wait_for_event({"sndFileCompleteXFTP", "sndFileError"},
+                                           FILE_EVENT_WAIT, start)
+            capture("t16_send_file_event", raw)
+            if ev is None:
+                warns.append(f"A : envoi accepté mais sndFileCompleteXFTP non reçu en "
+                             f"{FILE_EVENT_WAIT} s (envoi du fichier non confirmé)")
+            elif ev.get("type") == "sndFileError":
+                fails.append("A : événement sndFileError pendant l'envoi du fichier")
+            else:
+                oks.append("A : sndFileCompleteXFTP reçu (fichier envoyé)")
+
+        if ARGS.extra_wait > 0:
+            info = []
+            lvl, txt = await send_voice_and_check(ws, ref, os.path.basename(daemon_path),
+                                                  duration, "relative")
+            info.append(f"chemin relatif : {lvl.upper()} — {txt}")
+            for ext, codec_name in (("ogg", "libopus"), ("mp3", "libmp3lame")):
+                alt = await transcode(path, ext, codec_name)
+                if alt is None:
+                    info.append(f".{ext} : non testé (ffmpeg/encodeur absent)")
+                    continue
+                try:
+                    lvl, txt = await send_voice_and_check(
+                        ws, ref, await stage_for_daemon(alt), duration, ext)
+                except Exception as e:  # noqa: BLE001
+                    lvl, txt = "warn", str(e)
+                info.append(f".{ext} : envoi {lvl.upper()} — {txt}")
+            oks.append("A (informatif, jamais FAIL) — " + " | ".join(info)
+                       + " ; vérifiez sur le téléphone lesquels se lisent")
+
+    if ARGS.extra_wait <= 0:
+        warns.append("B (réception) non joué : étape humaine, --extra-wait 0")
+        finish(r, fails, warns, oks)
+        return
+
+    print(f"   >>> ENVOYEZ UN MESSAGE VOCAL au bot depuis votre téléphone (fenêtre "
+          f"{ARGS.extra_wait} s)", flush=True)
+    resp, raw = await wait_for_event(
+        {"newChatItems"}, ARGS.extra_wait, base_events_idx(),
+        predicate=lambda x: any(v["direction"].lower().endswith("rcv") for v in voice_items_in(x)),
+        label="envoyez un vocal")
+    if resp is None:
+        warns.append("B : aucun vocal reçu dans la fenêtre")
+        finish(r, fails, warns, oks)
+        return
+    capture("t16_voice_received", raw)
+    voice = [v for v in voice_items_in(resp) if v["direction"].lower().endswith("rcv")][0]
+    oks.append(f"B : vocal reçu (itemId {voice['item_id']}, durée {voice['duration']!r} s)")
+
+    seen = []
+    complete = None
+    file_events = {"rcvFileDescrReady", "rcvFileStart", "rcvFileComplete", "rcvFileError"}
+    ev, raw = await wait_for_event({"rcvFileComplete", "rcvFileError"}, FILE_EVENT_WAIT,
+                                   base_events_idx())
+    # Tout ce qui est passé pendant l'observation, pour le diagnostic U2.
+    for raw_ev in EVENTS[base_events_idx():]:
+        t = resp_of(raw_ev).get("type")
+        if t in file_events and t not in seen:
+            seen.append(t)
+            capture(f"t16_{t}", raw_ev)
+    if ev is not None and ev.get("type") == "rcvFileError":
+        fails.append("B : événement rcvFileError")
+    elif ev is not None:
+        complete = ev
+        oks.append(f"B : téléchargement automatique (U2 = automatique) — événements {seen}")
+    else:
+        explicit = voice["file_id"]
+        if explicit is None:
+            warns.append(f"B : pas de téléchargement automatique (événements {seen or 'aucun'}) "
+                         f"et fileId inconnu pour envoyer /fr")
+        else:
+            async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws2:
+                data, raw2 = await rpc(ws2, f"/fr {explicit} approved_relays=on",
+                                       timeout=ARGS.timeout * 2)
+            capture("t16_freceive", raw2)
+            if data is None or is_chat_error(data):
+                warns.append("B : pas de téléchargement automatique et /fr refusé : "
+                             + (chat_error_message(data) if data else "pas de réponse"))
+            else:
+                ev, raw3 = await wait_for_event({"rcvFileComplete", "rcvFileError"},
+                                                FILE_EVENT_WAIT, base_events_idx())
+                capture("t16_rcvFileComplete", raw3)
+                if ev is None:
+                    warns.append("B : /fr accepté mais rcvFileComplete non reçu "
+                                 f"en {FILE_EVENT_WAIT} s")
+                elif ev.get("type") == "rcvFileError":
+                    fails.append("B : rcvFileError après /fr")
+                else:
+                    complete = ev
+                    oks.append("B : téléchargement explicite nécessaire (U2 = explicite : "
+                               f"/fr {explicit} approved_relays=on)")
+    if complete is not None:
+        fpath = find_first(complete, "filePath")
+        if not fpath:
+            warns.append("B : rcvFileComplete sans filePath lisible")
+        else:
+            readable, note = await check_inbox_perms(str(fpath))
+            if readable is None:
+                warns.append(f"B : {note}")
+            elif readable:
+                oks.append(f"B : fichier reçu lisible par les autres utilisateurs ({note})")
+            else:
+                fails.append(f"B : fichier reçu NON lisible par HA ({note}) — umask du bridge ?")
+    finish(r, fails, warns, oks)
+
+
+# ---- T17 : groupes -------------------------------------------------------------
+
+def missing_group_fields(resp):
+    return [k for k in GROUP_EVENT_REQUIRED.get(resp.get("type"), ()) if k not in resp]
+
+
+def group_message_in(resp):
+    """newChatItems contenant un message de GROUPE reçu -> (chatInfo, chatItem) ou None."""
+    if resp.get("type") != "newChatItems":
+        return None
+    for entry in resp.get("chatItems") or []:
+        info, ci = chat_item_of(entry)
+        if ("groupInfo" in info or info.get("type") == "group") and \
+                chat_dir_type(ci).lower().endswith("rcv") and \
+                is_user_content(str(extract_msg_content(ci).get("type") or "?")):
+            return info, ci
+    return None
+
+
+async def test_t17_groups(results):
+    """T17 — Groupes, en mode OBSERVATION : un testeur provoque les événements
+    depuis son app et on vérifie `type` + objets documentés (spec §5). Aucune
+    commande de gestion de groupe n'est supposée, sauf UNE tentative de rejoindre
+    le groupe après l'invitation (le bridge n'accepte pas seul les invitations de
+    groupe) : sa syntaxe n'est pas vérifiée, un refus donne un WARN, jamais un FAIL.
+    Étapes : --group-steps (défaut : invite,message,role,rename ; « all » ajoute
+    join,leave,remove qui demandent un second membre). Termine par un envoi
+    automatique dans le groupe."""
+    r = results["t17"]
+    fails, warns, oks = [], [], []
+    wanted = GROUP_STEPS_ALL if ARGS.group_steps.strip() == "all" else \
+        [s.strip() for s in ARGS.group_steps.split(",") if s.strip()]
+    steps = [s for s in GROUP_STEPS_ALL if s in wanted]
+    unknown = [s for s in wanted if s not in GROUP_STEPS_ALL]
+    if unknown:
+        warns.append(f"étapes inconnues ignorées : {', '.join(unknown)}")
+    gid, joined = None, False
+
+    if ARGS.extra_wait <= 0:
+        warns.append("étapes humaines non jouées (--extra-wait 0) : "
+                     + ", ".join(steps))
+        steps = []
+
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+        for step in steps:
+            types, prompt = GROUP_STEP_DEFS[step]
+            print(f"   >>> {prompt} (fenêtre {ARGS.extra_wait} s)", flush=True)
+            pred = (lambda x: group_message_in(x) is not None) if step == "message" else None
+            resp, raw = await wait_for_event(types, ARGS.extra_wait, base_events_idx(),
+                                             predicate=pred, label=prompt.split(" (")[0].lower())
+            if resp is None:
+                warns.append(f"{step} : événement {'/'.join(sorted(types))} non observé")
+                continue
+            capture(f"t17_{step}", raw)
+            if step == "message":
+                info, ci = group_message_in(resp)
+                member = as_dict(as_dict(as_dict(ci.get("meta")).get("chatDir")
+                                         or ci.get("chatDir")).get("groupMember"))
+                gid = gid if gid is not None else as_dict(info.get("groupInfo")).get("groupId")
+                if member.get("localDisplayName") or as_dict(member.get("memberProfile")).get("displayName"):
+                    oks.append("message : message de groupe reçu, expéditeur identifiable "
+                               f"({member.get('localDisplayName')!r})")
+                else:
+                    fails.append("message : message de groupe sans expéditeur (chatDir.groupMember)")
+                continue
+            miss = missing_group_fields(resp)
+            if miss:
+                fails.append(f"{step} : {resp.get('type')} sans les objets documentés "
+                             f"({', '.join(miss)})")
+                continue
+            oks.append(f"{step} : {resp.get('type')} conforme "
+                       f"({', '.join(GROUP_EVENT_REQUIRED[resp['type']])})")
+            if gid is None:
+                gid = as_dict(resp.get("groupInfo")).get("groupId")
+            if step == "invite":
+                if resp.get("type") == "userJoinedGroup":
+                    joined = True
+                elif gid is not None:
+                    data, raw_j = await rpc(ws, f"/_join #{gid}", timeout=ARGS.timeout * 2)
+                    capture("t17_join_response", raw_j)
+                    if data is None or is_chat_error(data):
+                        warns.append(f"join : /_join #{gid} refusé ou sans réponse (syntaxe non "
+                                     "vérifiée) — "
+                                     + (chat_error_message(data) if data else "pas de réponse"))
+                    else:
+                        joined = True
+                        oks.append(f"join : /_join #{gid} accepté (invitation acceptée)")
+
+        if gid is None:
+            warns.append("envoi dans le groupe non joué : aucun groupe connu")
+        else:
+            data, raw_s = await rpc(ws, text_cmd(f"#{gid}", "ping groupe"), timeout=ARGS.timeout * 2)
+            capture("t17_group_send", raw_s)
+            resp = resp_obj(data)
+            entries = resp.get("chatItems") or []
+            sent_group = bool(entries) and ("groupInfo" in chat_item_of(entries[0])[0]
+                                            or chat_item_of(entries[0])[0].get("type") == "group")
+            if data is None:
+                (fails if joined else warns).append("envoi : pas de réponse corrélée")
+            elif is_chat_error(data):
+                (fails if joined else warns).append(
+                    f"envoi dans #{gid} refusé : {chat_error_message(data)}"
+                    + ("" if joined else " (le bot n'a pas rejoint le groupe)"))
+            elif resp.get("type") == "newChatItems" and sent_group:
+                oks.append(f"envoi : message posté dans #{gid} (newChatItems, chat de type groupe)")
+            else:
+                fails.append(f"envoi : réponse inattendue {resp.get('type')!r}")
+    finish(r, fails, warns, oks)
+
+
 def write_summary(results, args):
     lines = ["## Validation passerelle WebSocket simplex-bridge", ""]
     icons = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}
@@ -1162,6 +1847,9 @@ TESTS = {
     "t11": "T11 Create invite (service HA)",
     "t14": "T14 Réglages d'adresse du bot (auto-accept on/off, daemon réel)",
     "t12": "T12 Appairage interactif + ping + attente réponse",
+    "t15": "T15 Réactions (réception humaine + envoi /_reaction)",
+    "t16": "T16 Messages vocaux (envoi voice + réception/téléchargement)",
+    "t17": "T17 Groupes (événements documentés, observation)",
     "t08": "T08 Stabilité longue durée",
     "t09": "T09 Flux entrant (évalué en tout dernier, sur tout le run) + champs CLI pour HA",
     "t13": "T13 Replay mapping HA (frames CLI v7 réelles, local)",
@@ -1182,6 +1870,19 @@ async def main():
                         help="secondes max d'attente de l'appairage après publication du lien (défaut 90)")
     parser.add_argument("--incoming-wait", type=int, default=90,
                         help="secondes d'attente du message retour après le ping (défaut 90)")
+    parser.add_argument("--extra-wait", type=int, default=0,
+                        help="secondes par étape humaine de T15-T17 (0 = étapes humaines non jouées, WARN)")
+    parser.add_argument("--frames-out", default=None,
+                        help="fichier JSON où écrire les trames brutes observées par T15-T17 "
+                             "(à ANONYMISER avant de les publier)")
+    parser.add_argument("--voice-dir", default=None, help="dossier local de génération des vocaux de test")
+    parser.add_argument("--voice-dir-daemon", default=None,
+                        help="le même dossier tel que le démon le voit (volume partagé)")
+    parser.add_argument("--daemon-container", default=None,
+                        help="nom du conteneur du démon : les fichiers sont copiés par docker cp "
+                             f"dans {OUTBOX_IN_CONTAINER}")
+    parser.add_argument("--group-steps", default="invite,message,role,rename",
+                        help="étapes humaines de T17, ou « all » (invite,join,message,role,rename,leave,remove)")
     parser.add_argument("--skip", default="", help="tests à ignorer, ex: t08,t12")
     parser.add_argument("--summary", default=None, help="fichier pour le résumé markdown (CI)")
     global ARGS
@@ -1203,6 +1904,9 @@ async def main():
         "t11": test_t11_create_invite,
         "t14": test_t14_address_settings,
         "t12": test_t12_pairing_and_send,
+        "t15": test_t15_reactions,
+        "t16": test_t16_voice,
+        "t17": test_t17_groups,
         "t08": test_t08_stability_long_run,
         "t09": test_t09_eval_events,
         "t13": test_t13_replay,
@@ -1223,6 +1927,13 @@ async def main():
     finally:
         await stop_listener()
 
+    if ARGS.frames_out and CAPTURED:
+        try:
+            with open(ARGS.frames_out, "w", encoding="utf-8") as f:
+                json.dump({k: [json.loads(x) if isinstance(x, str) and x[:1] in "{[" else x for x in v]
+                               for k, v in CAPTURED.items()}, f, ensure_ascii=False, indent=2)
+        except (OSError, ValueError) as e:
+            print(f"(impossible d'écrire --frames-out : {e})", file=sys.stderr)
     write_summary({**results, **skipped_results}, ARGS)
     sys.exit(1 if any(r.status == "FAIL" for r in results.values()) else 0)
 

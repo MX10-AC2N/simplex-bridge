@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Test local de T15-T17 de ws-validate.py contre un FAUX démon WebSocket.
+
+Il ne prouve PAS que le vrai CLI SimpleX accepte ces commandes (c'est le rôle
+du run ws-validate sur un vrai démon) : il prouve que la logique de test
+elle-même est correcte — PASS sur une conversation conforme à la doc officielle,
+FAIL quand le démon rejette une réaction, WARN quand les étapes humaines
+ne sont pas jouées. Les trames du faux démon suivent la forme documentée
+(bots/api/EVENTS.md) ; ce sont des fixtures synthétiques, pas des captures.
+"""
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+import websockets
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VALIDATE = os.path.join(HERE, "ws-validate.py")
+CID, ITEM, GID = 7, 42, 5
+PHONE = {"contactId": CID, "localDisplayName": "phone"}
+GROUP_INFO = {"groupId": GID, "localDisplayName": "maison"}
+MEMBER = {"localDisplayName": "alice", "memberRole": "member"}
+
+
+def msg_item(item_id, direction, content, chat_info, file=None, extra_dir=None):
+    chat_dir = {"type": direction}
+    if extra_dir:
+        chat_dir.update(extra_dir)
+    ci = {"itemId": item_id, "meta": {"itemId": item_id, "chatDir": chat_dir},
+          "content": {"type": "rcvMsgContent" if direction.endswith("Rcv") else "sndMsgContent",
+                      "msgContent": content}}
+    if file:
+        ci["file"] = file
+    return {"chatInfo": chat_info, "chatItem": ci}
+
+
+DIRECT = {"type": "direct", "contact": PHONE}
+GROUP = {"type": "group", "groupInfo": GROUP_INFO}
+
+
+def reaction_frame(added):
+    return {"type": "chatItemReaction", "added": added, "reaction": {
+        "chatInfo": DIRECT,
+        "chatReaction": {"chatDir": {"type": "directRcv"}, "sentAt": "2026-01-01T00:00:00Z",
+                         "chatItem": {"itemId": ITEM}, "reaction": {"type": "emoji", "emoji": "👍"}}}}
+
+
+def timeline(inbox_file):
+    voice = {"type": "voice", "text": "", "duration": 3}
+    f = {"fileId": 9, "fileName": "v.m4a"}
+    return [
+        reaction_frame(True), reaction_frame(False),
+        {"type": "newChatItems", "chatItems": [msg_item(50, "directRcv", voice, DIRECT, f)]},
+        {"type": "rcvFileComplete", "chatItem": {"file": {"filePath": inbox_file}}},
+        {"type": "receivedGroupInvitation", "groupInfo": GROUP_INFO},
+        {"type": "newChatItems", "chatItems": [msg_item(
+            60, "groupRcv", {"type": "text", "text": "salut"}, GROUP,
+            extra_dir={"groupMember": MEMBER})]},
+        {"type": "memberRole", "groupInfo": GROUP_INFO, "byMember": MEMBER, "member": MEMBER,
+         "fromRole": "member", "toRole": "admin"},
+        {"type": "groupUpdated", "fromGroup": GROUP_INFO, "toGroup": dict(GROUP_INFO, localDisplayName="x")},
+    ]
+
+
+class Mock:
+    def __init__(self, inbox_file, reject_reaction=False):
+        self.clients = set()
+        self.inbox_file = inbox_file
+        self.reject_reaction = reject_reaction
+        self.seen = []
+
+    async def reply(self, ws, cid, resp):
+        await ws.send(json.dumps({"corrId": cid, "resp": resp}))
+
+    async def broadcast_later(self):
+        await asyncio.sleep(0.3)
+        for resp in timeline(self.inbox_file):
+            for c in list(self.clients):
+                await c.send(json.dumps({"corrId": None, "resp": resp}))
+
+    async def handler(self, ws):
+        self.clients.add(ws)
+        try:
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                cid, cmd = msg.get("corrId"), msg.get("cmd")
+                if not isinstance(cmd, str):
+                    continue
+                self.seen.append(cmd)
+                await self.on_cmd(ws, cid, cmd)
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            self.clients.discard(ws)
+
+    async def on_cmd(self, ws, cid, cmd):
+        if cmd in ("/version", "/help"):
+            await self.reply(ws, cid, {"type": "versionInfo"})
+        elif cmd == "/contacts":
+            await self.reply(ws, cid, {"type": "contactsList", "contacts": [PHONE]})
+        elif cmd.startswith("@phone "):
+            await self.reply(ws, cid, {"type": "newChatItems", "chatItems": [
+                msg_item(ITEM, "directSnd", {"type": "text", "text": "ping"}, DIRECT)]})
+            asyncio.create_task(self.broadcast_later())
+        elif cmd.startswith("/_reaction "):
+            m = re.match(rf"/_reaction @{CID} {ITEM} (on|off) (\{{.*\}})$", cmd)
+            if self.reject_reaction or not m:
+                await self.reply(ws, cid, {"type": "chatCmdError", "chatError": {"type": "error"}})
+            else:
+                json.loads(m.group(2))
+                await self.reply(ws, cid, reaction_frame(m.group(1) == "on") | {})
+        elif cmd.startswith(f"/_send @{CID} json "):
+            composed = json.loads(cmd.split(" json ", 1)[1])
+            mc = composed[0]["msgContent"]
+            assert mc["type"] == "voice" and isinstance(mc["duration"], int), mc
+            f = {"fileId": 10, "fileName": os.path.basename(composed[0]["fileSource"]["filePath"])}
+            await self.reply(ws, cid, {"type": "newChatItems", "chatItems": [
+                msg_item(51, "directSnd", mc, DIRECT, f)]})
+            for c in list(self.clients):
+                await c.send(json.dumps({"corrId": None, "resp": {"type": "sndFileCompleteXFTP"}}))
+        elif cmd.startswith(f"/_join #{GID}"):
+            await self.reply(ws, cid, {"type": "userAcceptedGroupSent"})
+        elif cmd.startswith(f"/_send #{GID} json "):
+            await self.reply(ws, cid, {"type": "newChatItems", "chatItems": [
+                msg_item(61, "groupSnd", {"type": "text", "text": "ping groupe"}, GROUP)]})
+        else:
+            await self.reply(ws, cid, {"type": "chatCmdError", "chatError": {"type": "error"}})
+
+
+async def run_case(name, extra_wait, reject_reaction=False):
+    tmp = tempfile.mkdtemp(prefix="t15t17-")
+    inbox = os.path.join(tmp, "received.m4a")
+    open(inbox, "wb").write(b"x")
+    os.chmod(inbox, 0o644)
+    mock = Mock(inbox, reject_reaction)
+    summary = os.path.join(tmp, "summary.md")
+    frames = os.path.join(tmp, "frames.json")
+    async with websockets.serve(mock.handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", VALIDATE, "--url", f"ws://127.0.0.1:{port}",
+            "--timeout", "5", "--incoming-wait", "1", "--contact-wait", "2",
+            "--extra-wait", str(extra_wait), "--frames-out", frames, "--summary", summary,
+            "--voice-dir", os.path.join(tmp, "v"),
+            "--skip", "t07,t08,t09,t13,t14,t11,t06",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(proc.communicate(), 120)
+    text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
+    status = {}
+    for key in ("T15", "T16", "T17"):
+        m = re.search(rf"\*\*{key} [^\n]*— (PASS|WARN|FAIL)", text)
+        status[key] = m.group(1) if m else None
+    return status, text, out.decode(errors="replace"), frames, mock
+
+
+def check(cond, msg):
+    if not cond:
+        print(f"FAIL: {msg}")
+        sys.exit(1)
+    print(f"ok: {msg}")
+
+
+async def main():
+    st, text, out, frames, mock = await run_case("conforme", extra_wait=3)
+    check(st["T15"] == "PASS", f"T15 PASS sur démon conforme ({st}) \n{text}")
+    check(st["T16"] in ("PASS", "WARN"), f"T16 PASS/WARN (WARN si ffmpeg absent) : {st['T16']}")
+    check("FAIL" != st["T16"] and st["T17"] == "PASS", f"T17 PASS sur démon conforme ({st['T17']})\n{text}")
+    check(any(c.startswith(f"/_reaction @{CID} {ITEM} on ") for c in mock.seen), "/_reaction on envoyé")
+    check(any(c.startswith(f"/_reaction @{CID} {ITEM} off ") for c in mock.seen), "/_reaction off envoyé")
+    check(any(c.startswith(f"/_join #{GID}") for c in mock.seen), "/_join tenté après l'invitation")
+    cap = json.load(open(frames, encoding="utf-8"))
+    check("t15_reaction_added" in cap and "t17_rename" in cap, "trames observées écrites par --frames-out")
+
+    st, text, *_ = await run_case("rejet", extra_wait=3, reject_reaction=True)
+    check(st["T15"] == "FAIL", f"T15 FAIL quand /_reaction est rejeté ({st['T15']})")
+
+    st, text, *_ = await run_case("sans-humain", extra_wait=0)
+    check(st["T15"] == "WARN" and st["T17"] == "WARN", f"WARN sans étapes humaines ({st})")
+    check(st["T16"] in ("PASS", "WARN"), f"T16 envoi automatique sans FAIL ({st['T16']})")
+    print("TOUT OK")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -88,6 +88,8 @@ PYTHON_FILES=()
 for file in \
     healthcheck.py \
     tests/test-setup-userid.py \
+    tests/ws-validate.py \
+    tests/test-ws-validate-t15-t17.py \
     tests/test-healthcheck.py \
     tests/test-refresh-pins.py \
     tests/test-pin-release.py \
@@ -321,6 +323,14 @@ if [[ -f tests/test-setup-userid.py ]]; then
         python3 tests/test-setup-userid.py
 else
     skip_test "Setup userId test not found"
+fi
+
+if [[ -f tests/test-ws-validate-t15-t17.py ]]; then
+    run_test \
+        "ws-validate T15-T17 (mock daemon)" \
+        python3 tests/test-ws-validate-t15-t17.py
+else
+    skip_test "ws-validate T15-T17 test not found"
 fi
 
 # --------------------------------------------------

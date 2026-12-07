@@ -27,6 +27,12 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 - Validation (T17): a system item (`rcvGroupE2EEInfo`) was taken for a group
   message; a positive list of user content types is used. A refusal with
   `groupUserRole` (bot invited as observer) is a WARN, not a FAIL.
+- Validation (T17): the human steps share one window and may be done in any
+  order (sequential windows missed events); the bot joins the group as soon as
+  the invitation arrives.
+- Validation (T16): when a received voice does not complete, the CLI errors
+  (`chatError`) seen meanwhile are reported; `chatError` and file progress
+  events are kept in `--frames-out`.
 - Validation (T15): reaction removal is only observed, never a WARN (the apps
   limit reactions to 3 per message from a fixed emoji set).
 

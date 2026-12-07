@@ -325,7 +325,9 @@ else
     skip_test "Setup userId test not found"
 fi
 
-if [[ -f tests/test-ws-validate-t15-t17.py ]]; then
+if ! python3 -c "import websockets" 2>/dev/null; then
+    skip_test "ws-validate T15-T17 test needs 'pip install websockets'"
+elif [[ -f tests/test-ws-validate-t15-t17.py ]]; then
     run_test \
         "ws-validate T15-T17 (mock daemon)" \
         python3 tests/test-ws-validate-t15-t17.py

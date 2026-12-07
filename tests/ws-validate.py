@@ -793,10 +793,19 @@ async def test_t12_pairing_and_send(results):
         # état partagé pour T15-T17 (cible des réactions, chatRef du contact)
         # NB : rpc() renvoie (data, raw) ; ici sent_ok = data, sent_data = raw.
         PAIR["events_idx"] = len(EVENTS)
+        capture("t12_ping_response", sent_data)
         for item_id, cid in extract_sent_items(sent_ok):
-            PAIR.setdefault("ping_item_id", item_id)
+            if item_id is not None:
+                PAIR.setdefault("ping_item_id", item_id)
             if cid is not None:
                 PAIR.setdefault("contact_id", cid)
+        if PAIR.get("ping_item_id") is None:
+            # forme de réponse inattendue : on cherche l'itemId où qu'il soit
+            for entry in resp_obj(sent_ok).get("chatItems") or []:
+                found = find_first(entry, "itemId")
+                if found is not None:
+                    PAIR["ping_item_id"] = found
+                    break
         if PAIR.get("contact_id") is None:
             PAIR["contact_id"] = await lookup_contact_id(ws, recipient)
 
@@ -1161,6 +1170,11 @@ GROUP_EVENT_REQUIRED = {
     "deletedMember": ("groupInfo", "byMember", "deletedMember"),
     "groupUpdated": ("fromGroup", "toGroup"),
 }
+# Événements conservés dans --frames-out même si le test correspondant n'a pas tourné
+# (ex. une réaction envoyée par le téléphone pendant un autre test).
+OBSERVED_TYPES = {"chatItemReaction", "rcvFileDescrReady", "rcvFileStart", "rcvFileComplete",
+                  "rcvFileError", "sndFileCompleteXFTP", "sndFileError", "chatItemUpdated",
+                  *GROUP_EVENT_REQUIRED}
 GROUP_STEPS_ALL = ["invite", "join", "message", "role", "rename", "leave", "remove"]
 GROUP_STEPS_DEFAULT = ["invite", "message", "role", "rename"]
 # étape -> (types d'événement attendus, consigne affichée)
@@ -1357,11 +1371,14 @@ async def test_t15_reactions(results):
     B : le bot envoie /_reaction on puis off en RÉINJECTANT cet objet tel quel
         (aucun format emoji n'est supposé) et vérifie la réponse."""
     r = results["t15"]
-    if not PAIR.get("contact_id") or not PAIR.get("ping_item_id"):
-        r.warn("aucun contact appairé ou itemId du ping inconnu (T12 n'a pas abouti) — rien à tester")
+    if not PAIR.get("contact_id"):
+        r.warn("aucun contact appairé (T12 n'a pas abouti) — rien à tester")
         return
     fails, warns, oks = [], [], []
-    reaction, target_id = None, PAIR["ping_item_id"]
+    reaction, target_id = None, PAIR.get("ping_item_id")
+    if target_id is None:
+        warns.append("itemId du ping introuvable dans la réponse d'envoi (trame t12_ping_response "
+                     "dans --frames-out) : la cible de B sera le message réagi par le téléphone")
 
     if ARGS.extra_wait <= 0:
         warns.append("A (réception) non jouée : étape humaine, --extra-wait 0")
@@ -1384,12 +1401,12 @@ async def test_t15_reactions(results):
                 reaction = info["reaction"]
                 if info["item_id"] is not None:
                     target_id = info["item_id"]
-                if info["item_id"] == PAIR["ping_item_id"]:
+                if info["item_id"] == PAIR.get("ping_item_id"):
                     oks.append(f"A : réaction reçue sur le ping (itemId {info['item_id']}) : "
                                f"{json.dumps(reaction, ensure_ascii=False)}")
                 else:
                     warns.append(f"A : réaction reçue sur un autre message que le ping "
-                                 f"(itemId {info['item_id']} ≠ {PAIR['ping_item_id']}) ; "
+                                 f"(itemId {info['item_id']} ≠ {PAIR.get('ping_item_id')}) ; "
                                  f"utilisé pour B")
                 print("   >>> RETIREZ maintenant votre réaction", flush=True)
                 gone, raw = await wait_for_event(
@@ -1927,6 +1944,10 @@ async def main():
     finally:
         await stop_listener()
 
+    for raw_ev in EVENTS:
+        t = resp_of(raw_ev).get("type")
+        if t in OBSERVED_TYPES:
+            capture(f"observed_{t}", raw_ev)
     if ARGS.frames_out and CAPTURED:
         try:
             with open(ARGS.frames_out, "w", encoding="utf-8") as f:

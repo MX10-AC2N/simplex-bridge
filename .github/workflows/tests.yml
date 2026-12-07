@@ -55,6 +55,8 @@ jobs:
           sudo apt-get install -y shellcheck
           python -m pip install --upgrade pip
           python -m pip install pyyaml actionlint-py==1.7.12.25
+          # ws-validate mock test: same websockets pin as the Dockerfile (no second pin to drift)
+          python -m pip install "websockets==$(grep -oE 'websockets==[0-9.]+' Dockerfile | head -1 | sed 's/.*==//')"
 
       - name: Check test runner exists
         run: |

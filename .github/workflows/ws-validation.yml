@@ -42,6 +42,9 @@ jobs:
       - name: Install WS client dependency
         run: pip install "websockets==17.4"
 
+      - name: Install ffmpeg (AAC voice test file for T16)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Build and start bridge
         run: docker compose up -d --build
 

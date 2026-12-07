@@ -1184,7 +1184,7 @@ GROUP_EVENT_REQUIRED = {
 }
 # Événements conservés dans --frames-out même si le test correspondant n'a pas tourné
 # (ex. une réaction envoyée par le téléphone pendant un autre test).
-OBSERVED_TYPES = {"chatItemReaction", "rcvFileDescrReady", "rcvFileStart", "rcvFileComplete",
+OBSERVED_TYPES = {"chatError", "rcvFileProgressXFTP", "chatItemReaction", "rcvFileDescrReady", "rcvFileStart", "rcvFileComplete",
                   "rcvFileError", "sndFileCompleteXFTP", "sndFileError", "chatItemUpdated",
                   *GROUP_EVENT_REQUIRED}
 GROUP_STEPS_ALL = ["invite", "join", "message", "role", "rename", "leave", "remove"]
@@ -1699,8 +1699,13 @@ async def test_t16_voice(results):
                                                 FILE_EVENT_WAIT, base_events_idx())
                 capture("t16_rcvFileComplete", raw3)
                 if ev is None:
-                    warns.append("B : /fr accepté mais rcvFileComplete non reçu "
-                                 f"en {FILE_EVENT_WAIT} s")
+                    errs = [json.dumps(resp_of(e).get("chatError") or resp_of(e), ensure_ascii=False)[:250]
+                            for e in EVENTS[base_events_idx():]
+                            if resp_of(e).get("type") in ("chatError", "rcvFileError")]
+                    warns.append("B : /fr accepté (rcvFileAccepted, rcvFileStart) mais "
+                                 f"rcvFileComplete non reçu en {FILE_EVENT_WAIT} s"
+                                 + (" ; erreurs CLI : " + " | ".join(errs[:2]) if errs else
+                                    " ; aucune erreur CLI émise"))
                 elif ev.get("type") == "rcvFileError":
                     fails.append("B : rcvFileError après /fr")
                 else:
@@ -1772,15 +1777,37 @@ async def test_t17_groups(results):
         steps = []
 
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
-        for step in steps:
-            types, prompt = GROUP_STEP_DEFS[step]
-            print(f"   >>> {prompt} (fenêtre {ARGS.extra_wait} s)", flush=True)
-            pred = (lambda x: group_message_in(x) is not None) if step == "message" else None
-            resp, raw = await wait_for_event(types, ARGS.extra_wait, base_events_idx(),
-                                             predicate=pred, label=prompt.split(" (")[0].lower())
-            if resp is None:
-                warns.append(f"{step} : événement {'/'.join(sorted(types))} non observé")
+        # Fenêtre UNIQUE, étapes dans n'importe quel ordre : l'ordre imposé par fenêtres
+        # successives faisait rater les événements d'un testeur humain (run du 2026-12-07).
+        pending = list(steps)
+        if pending:
+            total = ARGS.extra_wait * 2
+            print("   >>> DANS LE DÉSORDRE, en " + f"{total} s au plus : "
+                  + " ; ".join(f"{i + 1}) {GROUP_STEP_DEFS[x][1]}" for i, x in enumerate(pending)),
+                  flush=True)
+        deadline = time.monotonic() + (ARGS.extra_wait * 2)
+        idx = base_events_idx()
+        last_mark = None
+        while pending and time.monotonic() < deadline:
+            if idx >= len(EVENTS):
+                remaining = int(deadline - time.monotonic())
+                if remaining // 10 != last_mark:
+                    last_mark = remaining // 10
+                    print(f"   ⏳ {remaining} s — reste : {', '.join(pending)}", flush=True)
+                await asyncio.sleep(1)
                 continue
+            raw = EVENTS[idx]
+            idx += 1
+            resp = resp_of(raw)
+            step = None
+            for cand in pending:
+                types = GROUP_STEP_DEFS[cand][0]
+                if resp.get("type") in types and (cand != "message" or group_message_in(resp)):
+                    step = cand
+                    break
+            if step is None:
+                continue
+            pending.remove(step)
             capture(f"t17_{step}", raw)
             if step == "message":
                 info, ci = group_message_in(resp)
@@ -1815,6 +1842,12 @@ async def test_t17_groups(results):
                     else:
                         joined = True
                         oks.append(f"join : /_join #{gid} accepté (invitation acceptée)")
+                        print("   >>> LE BOT A REJOINT LE GROUPE : écrivez maintenant un message, "
+                              "changez un rôle, renommez le groupe", flush=True)
+
+        for step in pending:
+            warns.append(f"{step} : événement {'/'.join(sorted(GROUP_STEP_DEFS[step][0]))} "
+                         f"non observé dans la fenêtre")
 
         if gid is None:
             warns.append("envoi dans le groupe non joué : aucun groupe connu")

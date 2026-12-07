@@ -18,6 +18,18 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
   daemon (it does not prove the real CLI accepts the commands).
 - No certified baseline exists yet for CLI v7.1.5 nor for T15-T17.
 
+### Fixed
+
+- Validation (T12): the ping was sent as soon as the contact appeared, while its
+  connection was still `accepted`, and the CLI rejected it (`contactNotReady`);
+  the error check also read the wrong variable, so the rejection went unnoticed.
+  The ping is now retried for up to 60 s and its error is reported.
+- Validation (T17): a system item (`rcvGroupE2EEInfo`) was taken for a group
+  message; a positive list of user content types is used. A refusal with
+  `groupUserRole` (bot invited as observer) is a WARN, not a FAIL.
+- Validation (T15): reaction removal is only observed, never a WARN (the apps
+  limit reactions to 3 per message from a fixed emoji set).
+
 ### Changed
 
 - AGENTS.md brought in line with the code (baseline v1.6.1 / CLI 7.1.5,

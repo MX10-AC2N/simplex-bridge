@@ -158,8 +158,10 @@ Specification of the real-daemon checks: `docs/T15-T17-validation-spec.md` (same
 
 Rules for agents:
 - The human steps of `T15`–`T17` only run with `--extra-wait N`; without it they are reported as `WARN`, never as `PASS`.
-- Do not assert a wire format that no real capture confirms. The exact emoji reaction JSON, the voice send syntax/codec and `/_join` are **unconfirmed** until a real 7.1.5 run (`--frames-out`, anonymize before committing).
-- `tests/data/documented_event_frames.json` in the HA repo is synthetic (built from the official docs). Replace it with anonymized real captures once available.
+- Confirmed by a real CLI 7.1.5 run (2026-12-07): the reaction is `{"type":"emoji","emoji":"👍"}` inside `chatItemReaction.reaction.chatReaction`; a voice is sent with `/_send` and `msgContent {"type":"voice","text":"","duration":N}` with an ABSOLUTE `filePath` (a relative path fails with `fileNotFound`); a received voice is not downloaded automatically (`rcvFileDescrReady` then `/fr <fileId> approved_relays=on`, which the integration already sends); `/_join #<groupId>` is accepted after `receivedGroupInvitation`.
+- Still unconfirmed: `/_reaction` sending (T15 B has not run yet against the real CLI), reaction removal (the apps allow max 3 reactions per message from a fixed emoji set), and the `joinedGroupMember` / `leftMember` / `deletedMember` frames.
+- A bot invited as `observer` cannot write in a group (`groupUserRole`): invite it as `member` or higher.
+- `tests/data/documented_event_frames.json` is synthetic; `tests/data/real_frames_cli_7.1.5.json` holds anonymized real captures. Never commit raw `--frames-out` files.
 - Group-management commands (invite, role change, remove) and member mentions are not implemented: read the official `COMMANDS.md` first, then add a test in the bridge before any service in HA.
 - `SIMPLEX_MARK_READ=false` is required for Home Assistant to show unread counters.
 

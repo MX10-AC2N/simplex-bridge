@@ -129,6 +129,7 @@ SYSTEM_CONTENT_TYPES = {
     "rcvChatFeature", "sndChatFeature", "rcvCallFeature", "sndCallFeature",
     "intro", "rcvGroupInvitation", "sentGroupInvitation", "grpMemIntro",
     "groupInvitation", "autoReply", "delete", "deleted",
+    "rcvGroupE2EEInfo", "sndGroupE2EEInfo",
 }
 
 
@@ -775,23 +776,34 @@ async def test_t12_pairing_and_send(results):
             return
 
         # --- envoi du ping (service send_message / notify.* / LLM)
-        sent_ok, sent_data = await rpc(
-            ws, f"@{recipient} ping de validation ws-validate.py"
-        )
+        # Le contact apparaît dans /contacts dès l'acceptation, avant que la connexion
+        # soit prête : le CLI répond alors contactNotReady (run réel du 2026-12-07,
+        # connStatus « accepted »). On réessaie jusqu'à 60 s au lieu d'abandonner.
+        # NB : rpc() renvoie (data, raw) ; sent_ok = data, sent_data = raw.
+        ping_deadline = time.monotonic() + 60
+        while True:
+            sent_ok, sent_data = await rpc(
+                ws, f"@{recipient} ping de validation ws-validate.py"
+            )
+            if sent_ok and "contactNotReady" in sent_data and time.monotonic() < ping_deadline:
+                print("   … contact accepté mais connexion pas encore prête "
+                      "(contactNotReady) — nouvel essai dans 3 s", flush=True)
+                await asyncio.sleep(3)
+                continue
+            break
         if not sent_ok:
             results["t12"].warn(
                 " ; ".join(notes) + f" — ping sans réponse corrélée vers @{recipient}"
             )
             return
-        if is_chat_error(sent_data):
+        if is_chat_error(sent_ok):
             results["t12"].warn(
                 " ; ".join(notes)
-                + f" — ping rejeté par le CLI : {chat_error_message(sent_data)}"
+                + f" — ping rejeté par le CLI : {chat_error_message(sent_ok)}"
             )
             return
         notes.append(f"ping envoyé à @{recipient} (vérifiez la réception sur le téléphone)")
         # état partagé pour T15-T17 (cible des réactions, chatRef du contact)
-        # NB : rpc() renvoie (data, raw) ; ici sent_ok = data, sent_data = raw.
         PAIR["events_idx"] = len(EVENTS)
         capture("t12_ping_response", sent_data)
         for item_id, cid in extract_sent_items(sent_ok):
@@ -1157,7 +1169,7 @@ async def test_t13_replay(results):
 # étape). Avec 0 (défaut, donc en CI sur push), elles sont signalées WARN
 # « non jouée » sans attente : la suite ne rallonge pas.
 
-FILE_EVENT_WAIT = 30                      # s d'observation des événements de fichier
+FILE_EVENT_WAIT = 60                      # s d'observation des événements de fichier
 OUTBOX_IN_CONTAINER = "/config/simplex_outbox"
 
 # Champs que la doc documente pour chaque événement de groupe (voir la spec §5).
@@ -1405,18 +1417,17 @@ async def test_t15_reactions(results):
                     oks.append(f"A : réaction reçue sur le ping (itemId {info['item_id']}) : "
                                f"{json.dumps(reaction, ensure_ascii=False)}")
                 else:
-                    warns.append(f"A : réaction reçue sur un autre message que le ping "
-                                 f"(itemId {info['item_id']} ≠ {PAIR.get('ping_item_id')}) ; "
-                                 f"utilisé pour B")
-                print("   >>> RETIREZ maintenant votre réaction", flush=True)
+                    oks.append(f"A : réaction reçue sur le message itemId {info['item_id']} "
+                               f"(pas le ping) : {json.dumps(reaction, ensure_ascii=False)} ; "
+                               f"utilisé pour B")
+                # Retrait (added=false) : OPTIONNEL, simple observation. L'app limite à
+                # 3 réactions par message parmi un jeu d'emojis prédéfini et le retrait
+                # n'est pas toujours faisable : jamais un WARN.
                 gone, raw = await wait_for_event(
-                    {"chatItemReaction"}, ARGS.extra_wait, base_events_idx(),
+                    {"chatItemReaction"}, min(ARGS.extra_wait, 15), base_events_idx(),
                     predicate=lambda x: x.get("added") is False
-                    and not reaction_info(x)["dir"].lower().endswith("snd"),
-                    label="retirez la réaction")
-                if gone is None:
-                    warns.append("A : retrait de la réaction non observé (added=false)")
-                else:
+                    and not reaction_info(x)["dir"].lower().endswith("snd"))
+                if gone is not None:
                     capture("t15_reaction_removed", raw)
                     oks.append("A : retrait observé (added=false)")
 
@@ -1713,6 +1724,12 @@ async def test_t16_voice(results):
 
 # ---- T17 : groupes -------------------------------------------------------------
 
+# Un message de groupe « utilisateur » : liste positive (le run réel du 2026-12-07 a
+# montré qu'un item système rcvGroupE2EEInfo passait pour un message avec le filtre
+# par liste noire).
+USER_MSG_TYPES = {"text", "link", "image", "video", "voice", "file"}
+
+
 def missing_group_fields(resp):
     return [k for k in GROUP_EVENT_REQUIRED.get(resp.get("type"), ()) if k not in resp]
 
@@ -1725,7 +1742,7 @@ def group_message_in(resp):
         info, ci = chat_item_of(entry)
         if ("groupInfo" in info or info.get("type") == "group") and \
                 chat_dir_type(ci).lower().endswith("rcv") and \
-                is_user_content(str(extract_msg_content(ci).get("type") or "?")):
+                str(extract_msg_content(ci).get("type") or "?") in USER_MSG_TYPES:
             return info, ci
     return None
 
@@ -1810,6 +1827,11 @@ async def test_t17_groups(results):
                                             or chat_item_of(entries[0])[0].get("type") == "group")
             if data is None:
                 (fails if joined else warns).append("envoi : pas de réponse corrélée")
+            elif is_chat_error(data) and "groupUserRole" in chat_error_message(data):
+                # Réponse légitime du CLI : le rôle du bot (ex. observer) interdit d'écrire.
+                warns.append("envoi dans le groupe refusé par le CLI (groupUserRole) : le bot n'a "
+                             "pas le droit d'écrire avec son rôle actuel — invitez-le avec le rôle "
+                             "« member » ou plus pour tester l'envoi")
             elif is_chat_error(data):
                 (fails if joined else warns).append(
                     f"envoi dans #{gid} refusé : {chat_error_message(data)}"

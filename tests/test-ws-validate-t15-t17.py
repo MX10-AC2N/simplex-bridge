@@ -166,8 +166,11 @@ class PeerMock:
                 if cmd == "/contacts":
                     resp = {"type": "contactsList", "contacts": [
                         {"contactId": CID, "localDisplayName": "phone"}]}
-                elif cmd.startswith("/add "):
-                    asyncio.create_task(self.emit({"type": "joinedGroupMember"}))
+                elif cmd.startswith("/group "):
+                    resp = {"type": "groupCreated", "groupInfo": {"groupId": 9, "localDisplayName": "famille"}}
+                elif cmd.startswith("/_add "):
+                    asyncio.create_task(self.emit({"type": "joinedGroupMember", "member": {
+                        "groupMemberId": 4, "localDisplayName": "phone"}}))
                 await ws.send(json.dumps({"corrId": cid, "resp": resp}))
         except websockets.ConnectionClosed:
             pass
@@ -240,8 +243,8 @@ async def main():
     seen = peer.seen
     check(any(c.startswith(f"/_reaction @{CID} 7 on ") for c in seen), "pair : réaction sur le ping (itemId côté pair)")
     check(any(c.startswith(f"/_send @{CID} json ") and '"type":"voice"' in c for c in seen), "pair : vocal envoyé")
-    for expected in ("/group famille", "/add famille phone member", "#famille bonjour",
-                     "/mr famille phone admin", "/gp famille famille2"):
+    for expected in ("/group famille", f"/_add #9 {CID} member", "#famille bonjour",
+                     "/_member role #9 4 admin", "/gp famille famille2"):
         check(any(c.startswith(expected) for c in seen), f"pair : {expected}")
     check(any(c.startswith(f"/_send @{CID} json ") and "pong" in c for c in seen), "pair : réponse au ping (T12)")
     print("TOUT OK")

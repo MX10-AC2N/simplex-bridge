@@ -827,7 +827,8 @@ async def test_t12_pairing_and_send(results):
         if PAIR.get("contact_id") is None:
             PAIR["contact_id"] = await lookup_contact_id(ws, recipient)
         if PEER is not None:
-            asyncio.create_task(peer_autoreply())
+            # référence conservée : une tâche sans référence peut être ramassée en cours de route
+            PEER_TASKS.append(asyncio.create_task(peer_autoreply()))
 
         # --- attente d'une VRAIE réponse utilisateur, avec compte à rebours
         window = ARGS.incoming_wait
@@ -1580,6 +1581,9 @@ async def send_voice_and_check(ws, chat_ref, daemon_path, duration, label):
 async def check_inbox_perms(path):
     """Le fichier reçu est-il lisible par un autre utilisateur ? -> (bool|None, note)."""
     mode = None
+    if not os.path.isabs(path):
+        # le CLI donne le chemin relatif au dossier des fichiers reçus
+        path = os.path.join(ARGS.inbox_dir, path)
     if ARGS.daemon_container:
         proc = await asyncio.create_subprocess_exec(
             "docker", "exec", ARGS.daemon_container, "stat", "-c", "%a", path,
@@ -2048,11 +2052,12 @@ async def peer_wait_ping(timeout=60):
 async def peer_autoreply():
     """T12 : le pair répond au ping (remplace « RÉPONDEZ depuis votre téléphone »)."""
     try:
-        await peer_wait_ping()
+        await peer_wait_ping(timeout=180)
         await peer_ensure_bot_contact()
         await PEER.cmd(text_cmd(f"@{PEER.bot_cid}", "pong depuis le pair de test"))
-    except (PeerError, asyncio.TimeoutError) as e:
-        print(f"   (pair) réponse automatique impossible : {e}", flush=True)
+        print("   (pair) réponse « pong » envoyée au bot", flush=True)
+    except Exception as e:  # noqa: BLE001 — tâche de fond : toujours dire pourquoi
+        print(f"   (pair) réponse automatique impossible : {type(e).__name__}: {e}", flush=True)
 
 
 async def peer_react(emoji="👍"):
@@ -2080,27 +2085,40 @@ async def peer_send_voice():
 
 async def peer_group_scenario(errors):
     """T17 : le pair crée un groupe, y invite le bot (le bot rejoint via /_join dans
-    T17), écrit, change le rôle du bot, renomme le groupe.
-    Les erreurs sont accumulées dans `errors` (jamais levées : tâche de fond)."""
+    T17), écrit, change le rôle du bot, renomme le groupe. Les commandes utilisent des
+    IDENTIFIANTS (/_add #groupId contactId, /_member role #groupId groupMemberId) :
+    pas de nom de contact à deviner. Les erreurs sont accumulées dans `errors`
+    (jamais levées : tâche de fond)."""
     try:
         await peer_ensure_bot_contact()
-        name = PEER.bot_name
-        await PEER.cmd(f"/group {PEER_GROUP}")
-        await PEER.cmd(f"/add {PEER_GROUP} {name} member")
+        created = await PEER.cmd(f"/group {PEER_GROUP}")
+        info = as_dict(created.get("groupInfo"))
+        gid = info.get("groupId")
+        gname = info.get("localDisplayName") or PEER_GROUP
+        if gid is None:
+            errors.append(f"/group : groupId introuvable dans {created.get('type')!r}")
+            return
+        await PEER.cmd(f"/_add #{gid} {PEER.bot_cid} member")
         joined = await PEER.wait_event(
-            {"joinedGroupMember", "connectedToGroupMember"}, timeout=90)
+            {"joinedGroupMember", "connectedToGroupMember"}, timeout=120)
         if joined is None:
             errors.append("le bot n'a pas rejoint le groupe côté pair (pas de joinedGroupMember)")
             return
+        member = as_dict(joined.get("member")) or as_dict(joined.get("toMember"))
         await asyncio.sleep(3)           # laisse les connexions membre↔membre s'établir
-        await PEER.cmd(f"#{PEER_GROUP} bonjour du groupe de test")
+        await PEER.cmd(f"#{gname} bonjour du groupe de test")
         await asyncio.sleep(2)
-        await PEER.cmd(f"/mr {PEER_GROUP} {name} admin")
+        if member.get("groupMemberId") is not None:
+            await PEER.cmd(f"/_member role #{gid} {member['groupMemberId']} admin")
+        elif member.get("localDisplayName"):
+            await PEER.cmd(f"/mr {gname} {member['localDisplayName']} admin")
+        else:
+            errors.append("changement de rôle non tenté : membre introuvable dans l'événement")
         await asyncio.sleep(2)
-        await PEER.cmd(f"/gp {PEER_GROUP} {PEER_GROUP}2")
+        await PEER.cmd(f"/gp {gname} {gname}2")
         await asyncio.sleep(2)
-    except (PeerError, asyncio.TimeoutError) as e:
-        errors.append(str(e))
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"{type(e).__name__}: {e}")
 
 
 def write_summary(results, args):
@@ -2174,6 +2192,8 @@ async def main():
     parser.add_argument("--peer-url", default=None,
                         help="WebSocket d'un second client simplex-chat (« faux téléphone ») qui "
                              "joue les étapes humaines de T12/T15/T16/T17 : run sans intervention")
+    parser.add_argument("--inbox-dir", default="/data/received_files",
+                        help="dossier des fichiers reçus vu du démon (chemins relatifs de rcvFileComplete)")
     parser.add_argument("--frames-out", default=None,
                         help="fichier JSON où écrire les trames brutes observées par T15-T17 "
                              "(à ANONYMISER avant de les publier)")
@@ -2243,6 +2263,11 @@ async def main():
         if PEER is not None:
             await PEER.stop()
 
+    if PEER is not None:
+        for ev in PEER.events:
+            if ev.get("type") not in ("chatItemsStatusesUpdated", "sndFileProgressXFTP",
+                                      "rcvFileProgressXFTP"):
+                capture(f"peer_{ev.get('type')}", json.dumps({"resp": ev}, ensure_ascii=False))
     for raw_ev in EVENTS:
         t = resp_of(raw_ev).get("type")
         if t in OBSERVED_TYPES:

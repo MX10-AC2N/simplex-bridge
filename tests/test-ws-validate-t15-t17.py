@@ -111,6 +111,8 @@ class Mock:
             await self.reply(ws, cid, {"type": "newChatItems", "chatItems": [
                 msg_item(ITEM, "directSnd", {"type": "text", "text": "ping"}, DIRECT)]})
             asyncio.create_task(self.broadcast_later())
+            if getattr(self, "peer", None) is not None:
+                asyncio.create_task(self.peer.emit_ping())
         elif cmd.startswith("/_reaction "):
             m = re.match(rf"/_reaction @{CID} {ITEM} (on|off) (\{{.*\}})$", cmd)
             if self.reject_reaction or not m:
@@ -136,24 +138,69 @@ class Mock:
             await self.reply(ws, cid, {"type": "chatCmdError", "chatError": {"type": "error"}})
 
 
-async def run_case(name, extra_wait, reject_reaction=False):
+class PeerMock:
+    """Faux « téléphone » : un second démon WebSocket qui enregistre les commandes reçues
+    (syntaxe vérifiée hors-ligne sur le binaire 7.1.5) et émet les événements côté pair."""
+
+    def __init__(self):
+        self.clients = set()
+        self.seen = []
+
+    async def emit(self, resp):
+        for c in list(self.clients):
+            await c.send(json.dumps({"corrId": None, "resp": resp}))
+
+    async def emit_ping(self):
+        await asyncio.sleep(0.2)
+        await self.emit({"type": "newChatItems", "chatItems": [msg_item(
+            7, "directRcv", {"type": "text", "text": "ping de validation"}, DIRECT)]})
+
+    async def handler(self, ws):
+        self.clients.add(ws)
+        try:
+            async for raw in ws:
+                msg = json.loads(raw)
+                cid, cmd = msg["corrId"], msg["cmd"]
+                self.seen.append(cmd)
+                resp = {"type": "cmdOk"}
+                if cmd == "/contacts":
+                    resp = {"type": "contactsList", "contacts": [
+                        {"contactId": CID, "localDisplayName": "phone"}]}
+                elif cmd.startswith("/add "):
+                    asyncio.create_task(self.emit({"type": "joinedGroupMember"}))
+                await ws.send(json.dumps({"corrId": cid, "resp": resp}))
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            self.clients.discard(ws)
+
+
+async def run_case(name, extra_wait, reject_reaction=False, peer=None):
     tmp = tempfile.mkdtemp(prefix="t15t17-")
     inbox = os.path.join(tmp, "received.m4a")
     open(inbox, "wb").write(b"x")
     os.chmod(inbox, 0o644)
     mock = Mock(inbox, reject_reaction)
+    mock.peer = peer
     summary = os.path.join(tmp, "summary.md")
     frames = os.path.join(tmp, "frames.json")
     async with websockets.serve(mock.handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
+        peer_args = []
+        peer_server = None
+        if peer is not None:
+            peer_server = await websockets.serve(peer.handler, "127.0.0.1", 0)
+            peer_args = ["--peer-url", f"ws://127.0.0.1:{peer_server.sockets[0].getsockname()[1]}"]
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-I", VALIDATE, "--url", f"ws://127.0.0.1:{port}",
             "--timeout", "5", "--incoming-wait", "1", "--contact-wait", "2",
             "--extra-wait", str(extra_wait), "--frames-out", frames, "--summary", summary,
-            "--voice-dir", os.path.join(tmp, "v"),
+            "--voice-dir", os.path.join(tmp, "v"), *peer_args,
             "--skip", "t07,t08,t09,t13,t14,t11,t06",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         out, _ = await asyncio.wait_for(proc.communicate(), 120)
+        if peer_server is not None:
+            peer_server.close()
     text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
     status = {}
     for key in ("T15", "T16", "T17"):
@@ -186,6 +233,17 @@ async def main():
     st, text, *_ = await run_case("sans-humain", extra_wait=0)
     check(st["T15"] == "WARN" and st["T17"] == "WARN", f"WARN sans étapes humaines ({st})")
     check(st["T16"] in ("PASS", "WARN"), f"T16 envoi automatique sans FAIL ({st['T16']})")
+    # Pair autonome : sans extra-wait, c'est lui qui joue les étapes humaines.
+    peer = PeerMock()
+    st, text, out, frames, mock = await run_case("pair", extra_wait=0, peer=peer)
+    check(st["T15"] == "PASS" and st["T17"] == "PASS", f"avec le pair autonome : T15/T17 PASS ({st})\n{text}\n{out[-1500:]}")
+    seen = peer.seen
+    check(any(c.startswith(f"/_reaction @{CID} 7 on ") for c in seen), "pair : réaction sur le ping (itemId côté pair)")
+    check(any(c.startswith(f"/_send @{CID} json ") and '"type":"voice"' in c for c in seen), "pair : vocal envoyé")
+    for expected in ("/group famille", "/add famille phone member", "#famille bonjour",
+                     "/mr famille phone admin", "/gp famille famille2"):
+        check(any(c.startswith(expected) for c in seen), f"pair : {expected}")
+    check(any(c.startswith(f"/_send @{CID} json ") and "pong" in c for c in seen), "pair : réponse au ping (T12)")
     print("TOUT OK")
 
 

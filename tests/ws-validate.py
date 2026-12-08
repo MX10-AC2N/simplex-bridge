@@ -732,7 +732,7 @@ async def test_t12_pairing_and_send(results):
          les 10 s pour voir le flux entrant battre en direct.
     NB : si vous répondez un peu tard, pas de panique — la détection continue
     pendant T08 et T09 évalue la totalité des événements en fin de run."""
-    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
         recipient = None
         notes = []
 
@@ -763,6 +763,12 @@ async def test_t12_pairing_and_send(results):
                 if m:
                     publish_invite_link(m.group(0))
                     notes.append("lien d'invitation publié (logs + Summary)")
+                    if PEER is not None:
+                        try:
+                            await peer_connect(m.group(0))
+                            notes.append("pair autonome connecté au lien")
+                        except (PeerError, asyncio.TimeoutError) as e:
+                            notes.append(f"pair autonome : connexion impossible — {e}")
                     recipient = await wait_for_contact(ws, ARGS.contact_wait)
                 else:
                     notes.append("aucun lien dans la réponse /connect : " + raw[:200])
@@ -820,6 +826,8 @@ async def test_t12_pairing_and_send(results):
                     break
         if PAIR.get("contact_id") is None:
             PAIR["contact_id"] = await lookup_contact_id(ws, recipient)
+        if PEER is not None:
+            asyncio.create_task(peer_autoreply())
 
         # --- attente d'une VRAIE réponse utilisateur, avec compte à rebours
         window = ARGS.incoming_wait
@@ -931,7 +939,7 @@ async def test_t08_stability_long_run(results):
     par T09 — c'est la période où aboutissent les réponses « un peu tard »
     qui étaient invisibles dans les versions précédentes."""
     duration = max(30, ARGS.duration)
-    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
         start = time.monotonic()
         total, misses = 0, 0
         seen_keys = set()
@@ -1392,13 +1400,17 @@ async def test_t15_reactions(results):
         warns.append("itemId du ping introuvable dans la réponse d'envoi (trame t12_ping_response "
                      "dans --frames-out) : la cible de B sera le message réagi par le téléphone")
 
-    if ARGS.extra_wait <= 0:
+    if step_window() <= 0:
         warns.append("A (réception) non jouée : étape humaine, --extra-wait 0")
     else:
         print(f"   >>> RÉAGISSEZ au message « ping de validation » avec un emoji (fenêtre "
-              f"{ARGS.extra_wait} s)", flush=True)
+              f"{step_window()} s)", flush=True)
+        if PEER is not None:
+            err = await peer_react()
+            if err:
+                warns.append(f"A : pair autonome — {err}")
         resp, raw = await wait_for_event(
-            {"chatItemReaction"}, ARGS.extra_wait, base_events_idx(),
+            {"chatItemReaction"}, step_window(), base_events_idx(),
             predicate=lambda x: x.get("added") is True
             and not reaction_info(x)["dir"].lower().endswith("snd"),
             label="réagissez au ping")
@@ -1424,7 +1436,7 @@ async def test_t15_reactions(results):
                 # 3 réactions par message parmi un jeu d'emojis prédéfini et le retrait
                 # n'est pas toujours faisable : jamais un WARN.
                 gone, raw = await wait_for_event(
-                    {"chatItemReaction"}, min(ARGS.extra_wait, 15), base_events_idx(),
+                    {"chatItemReaction"}, min(step_window(), 15), base_events_idx(),
                     predicate=lambda x: x.get("added") is False
                     and not reaction_info(x)["dir"].lower().endswith("snd"))
                 if gone is not None:
@@ -1436,7 +1448,7 @@ async def test_t15_reactions(results):
         finish(r, fails, warns, oks)
         return
 
-    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
         for on in (True, False):
             data, raw = await rpc(ws, reaction_cmd(PAIR["contact_id"], target_id, reaction, on),
                                   timeout=ARGS.timeout * 2)
@@ -1611,7 +1623,7 @@ async def test_t16_voice(results):
         warns.append(f"ffmpeg absent : vocal de test en {codec}, lecture côté app non garantie "
                      f"(le CLI l'accepte quand même)")
 
-    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
         start = len(EVENTS)
         level, text = await send_voice_and_check(ws, ref, daemon_path, duration, "main")
         {"ok": oks, "warn": warns, "fail": fails}[level].append(f"A : {text}")
@@ -1627,7 +1639,7 @@ async def test_t16_voice(results):
             else:
                 oks.append("A : sndFileCompleteXFTP reçu (fichier envoyé)")
 
-        if ARGS.extra_wait > 0:
+        if step_window() > 0:
             info = []
             lvl, txt = await send_voice_and_check(ws, ref, os.path.basename(daemon_path),
                                                   duration, "relative")
@@ -1646,15 +1658,19 @@ async def test_t16_voice(results):
             oks.append("A (informatif, jamais FAIL) — " + " | ".join(info)
                        + " ; vérifiez sur le téléphone lesquels se lisent")
 
-    if ARGS.extra_wait <= 0:
+    if step_window() <= 0:
         warns.append("B (réception) non joué : étape humaine, --extra-wait 0")
         finish(r, fails, warns, oks)
         return
 
     print(f"   >>> ENVOYEZ UN MESSAGE VOCAL au bot depuis votre téléphone (fenêtre "
-          f"{ARGS.extra_wait} s)", flush=True)
+          f"{step_window()} s)", flush=True)
+    if PEER is not None:
+        err = await peer_send_voice()
+        if err:
+            warns.append(f"B : pair autonome — {err}")
     resp, raw = await wait_for_event(
-        {"newChatItems"}, ARGS.extra_wait, base_events_idx(),
+        {"newChatItems"}, step_window(), base_events_idx(),
         predicate=lambda x: any(v["direction"].lower().endswith("rcv") for v in voice_items_in(x)),
         label="envoyez un vocal")
     if resp is None:
@@ -1687,7 +1703,7 @@ async def test_t16_voice(results):
             warns.append(f"B : pas de téléchargement automatique (événements {seen or 'aucun'}) "
                          f"et fileId inconnu pour envoyer /fr")
         else:
-            async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws2:
+            async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws2:
                 data, raw2 = await rpc(ws2, f"/fr {explicit} approved_relays=on",
                                        timeout=ARGS.timeout * 2)
             capture("t16_freceive", raw2)
@@ -1771,21 +1787,24 @@ async def test_t17_groups(results):
         warns.append(f"étapes inconnues ignorées : {', '.join(unknown)}")
     gid, joined = None, False
 
-    if ARGS.extra_wait <= 0:
+    if step_window() <= 0:
         warns.append("étapes humaines non jouées (--extra-wait 0) : "
                      + ", ".join(steps))
         steps = []
 
-    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
         # Fenêtre UNIQUE, étapes dans n'importe quel ordre : l'ordre imposé par fenêtres
         # successives faisait rater les événements d'un testeur humain (run du 2026-12-07).
         pending = list(steps)
+        peer_errors = []
+        if PEER is not None and pending:
+            PEER_TASKS.append(asyncio.create_task(peer_group_scenario(peer_errors)))
         if pending:
-            total = ARGS.extra_wait * 2
+            total = step_window() * 2
             print("   >>> DANS LE DÉSORDRE, en " + f"{total} s au plus : "
                   + " ; ".join(f"{i + 1}) {GROUP_STEP_DEFS[x][1]}" for i, x in enumerate(pending)),
                   flush=True)
-        deadline = time.monotonic() + (ARGS.extra_wait * 2)
+        deadline = time.monotonic() + (step_window() * 2)
         idx = base_events_idx()
         last_mark = None
         while pending and time.monotonic() < deadline:
@@ -1845,6 +1864,13 @@ async def test_t17_groups(results):
                         print("   >>> LE BOT A REJOINT LE GROUPE : écrivez maintenant un message, "
                               "changez un rôle, renommez le groupe", flush=True)
 
+        for t in PEER_TASKS:
+            try:
+                await asyncio.wait_for(t, 10)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                peer_errors.append("scénario du pair non terminé")
+        for e in peer_errors:
+            warns.append(f"pair autonome : {e}")
         for step in pending:
             warns.append(f"{step} : événement {'/'.join(sorted(GROUP_STEP_DEFS[step][0]))} "
                          f"non observé dans la fenêtre")
@@ -1874,6 +1900,207 @@ async def test_t17_groups(results):
             else:
                 fails.append(f"envoi : réponse inattendue {resp.get('type')!r}")
     finish(r, fails, warns, oks)
+
+
+# ================================================================ PAIR AUTONOME
+# Second client SimpleX (« faux téléphone ») piloté par le test : il remplace
+# l'humain des étapes de T12, T15, T16 et T17. Il est lancé HORS de ce script
+# (workflow : le même binaire simplex-chat que le bridge, -p 5226) ; on lui parle
+# par la même API WebSocket que le démon du bridge. Activé par --peer-url.
+# Syntaxe des commandes de texte vérifiée hors-ligne sur le binaire 7.1.5
+# (/group, /add, /gp, /mr, /leave, #groupe message).
+
+PEER = None            # instance Peer quand --peer-url est donné
+PEER_GROUP = "famille"
+PEER_TASKS = []        # tâches de fond du scénario, attendues en fin de T17
+
+
+class PeerError(Exception):
+    pass
+
+
+class Peer:
+    def __init__(self, url):
+        self.url = url
+        self.ws = None
+        self.reader = None
+        self.pending = {}
+        self.events = []          # resp des événements asynchrones (corrId null)
+        self.bot_cid = None       # contactId du bot, VU PAR LE PAIR
+        self.bot_name = None      # nom du bot dans la base du pair
+
+    async def start(self):
+        self.ws = await websockets.connect(self.url, open_timeout=ARGS.timeout,
+                                           ping_interval=None, max_size=None)
+        self.reader = asyncio.create_task(self._read())
+        await self.cmd("/version")
+
+    async def stop(self):
+        if self.reader:
+            self.reader.cancel()
+        if self.ws:
+            await self.ws.close()
+
+    async def _read(self):
+        try:
+            async for raw in self.ws:
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                cid, resp = obj.get("corrId"), as_dict(obj.get("resp"))
+                if cid and cid in self.pending:
+                    fut = self.pending.pop(cid)
+                    if not fut.done():
+                        fut.set_result(resp)
+                else:
+                    self.events.append(resp)
+        except Exception:  # noqa: BLE001 — la connexion du pair peut se fermer en fin de run
+            pass
+
+    async def cmd(self, cmd, timeout=None):
+        cid = uuid.uuid4().hex[:8]
+        fut = asyncio.get_running_loop().create_future()
+        self.pending[cid] = fut
+        await self.ws.send(json.dumps({"corrId": cid, "cmd": cmd}))
+        try:
+            resp = await asyncio.wait_for(fut, timeout or ARGS.timeout * 3)
+        except asyncio.TimeoutError:
+            self.pending.pop(cid, None)
+            raise PeerError(f"{cmd.split(' ')[0]} : pas de réponse du pair") from None
+        if resp.get("type") == "chatCmdError":
+            raise PeerError(f"{cmd.split(' ')[0]} : {json.dumps(resp.get('chatError'), ensure_ascii=False)[:200]}")
+        return resp
+
+    async def wait_event(self, types, timeout=60, predicate=None, start=0):
+        deadline = time.monotonic() + timeout
+        idx = start
+        while True:
+            while idx < len(self.events):
+                ev = self.events[idx]
+                idx += 1
+                if ev.get("type") in types and (predicate is None or predicate(ev)):
+                    return ev
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.5)
+
+
+def step_window():
+    """Fenêtre (s) d'une étape humaine de T15-T17. Avec le pair autonome, l'action est
+    immédiate : une fenêtre courte suffit mais on garde une marge réseau (SMP)."""
+    if PEER is not None:
+        return max(ARGS.extra_wait, 60)
+    return ARGS.extra_wait
+
+
+async def peer_ensure_bot_contact():
+    """Retient (contactId, nom) du bot côté pair. Via /contacts si l'événement manque."""
+    if PEER.bot_cid is not None and PEER.bot_name:
+        return
+    resp = await PEER.cmd("/contacts")
+    for c in resp.get("contacts") or []:
+        c = as_dict(c)
+        inner = c if "localDisplayName" in c else as_dict(c.get("contact"))
+        if inner.get("contactId") is not None:
+            PEER.bot_cid, PEER.bot_name = inner["contactId"], inner.get("localDisplayName")
+            return
+    raise PeerError("le pair ne connaît aucun contact (pas encore connecté au bot ?)")
+
+
+async def peer_connect(link):
+    """Le pair ouvre le lien d'invitation du bot (équivalent de « coller le lien »)."""
+    await PEER.cmd(f"/connect {link}", timeout=ARGS.timeout * 3)
+    ev = await PEER.wait_event({"contactConnected"}, timeout=ARGS.contact_wait)
+    if ev is not None:
+        c = as_dict(ev.get("contact"))
+        PEER.bot_cid, PEER.bot_name = c.get("contactId"), c.get("localDisplayName")
+    else:
+        await peer_ensure_bot_contact()
+
+
+def _is_rcv_text(item, needle):
+    mc = extract_msg_content(item)
+    text = str(mc.get("text") or as_dict(item.get("meta")).get("itemText") or "")
+    return chat_dir_type(item).lower().endswith("rcv") and needle in text
+
+
+async def peer_wait_ping(timeout=60):
+    """Attend, côté pair, la réception du ping du bot. Retourne l'itemId (côté pair)."""
+    def has_ping(ev):
+        return ev.get("type") == "newChatItems" and any(
+            _is_rcv_text(chat_item_of(e)[1], "ping") for e in ev.get("chatItems") or [])
+    ev = await PEER.wait_event({"newChatItems"}, timeout=timeout, predicate=has_ping)
+    if ev is None:
+        raise PeerError("le pair n'a pas reçu le ping du bot")
+    for e in ev.get("chatItems") or []:
+        info, ci = chat_item_of(e)
+        if _is_rcv_text(ci, "ping"):
+            contact = as_dict(info.get("contact"))
+            PEER.bot_cid = PEER.bot_cid if PEER.bot_cid is not None else contact.get("contactId")
+            PEER.bot_name = PEER.bot_name or contact.get("localDisplayName")
+            return item_id_of(ci)
+    raise PeerError("ping introuvable")
+
+
+async def peer_autoreply():
+    """T12 : le pair répond au ping (remplace « RÉPONDEZ depuis votre téléphone »)."""
+    try:
+        await peer_wait_ping()
+        await peer_ensure_bot_contact()
+        await PEER.cmd(text_cmd(f"@{PEER.bot_cid}", "pong depuis le pair de test"))
+    except (PeerError, asyncio.TimeoutError) as e:
+        print(f"   (pair) réponse automatique impossible : {e}", flush=True)
+
+
+async def peer_react(emoji="👍"):
+    """T15 A : le pair réagit au ping. Retourne None, ou le texte de l'erreur."""
+    try:
+        item_id = await peer_wait_ping()
+        await peer_ensure_bot_contact()
+        await PEER.cmd(reaction_cmd(PEER.bot_cid, item_id, {"type": "emoji", "emoji": emoji}, True))
+        return None
+    except (PeerError, asyncio.TimeoutError) as e:
+        return str(e)
+
+
+async def peer_send_voice():
+    """T16 B : le pair envoie un vocal au bot. Retourne None, ou le texte de l'erreur."""
+    try:
+        await peer_ensure_bot_contact()
+        workdir = os.path.join(ARGS.voice_dir or tempfile.gettempdir(), "peer-voice")
+        path, duration, _codec = await make_test_audio(workdir, "peer_voice", seconds=3)
+        await PEER.cmd(voice_cmd(f"@{PEER.bot_cid}", os.path.abspath(path), duration))
+        return None
+    except (PeerError, asyncio.TimeoutError) as e:
+        return str(e)
+
+
+async def peer_group_scenario(errors):
+    """T17 : le pair crée un groupe, y invite le bot (le bot rejoint via /_join dans
+    T17), écrit, change le rôle du bot, renomme le groupe.
+    Les erreurs sont accumulées dans `errors` (jamais levées : tâche de fond)."""
+    try:
+        await peer_ensure_bot_contact()
+        name = PEER.bot_name
+        await PEER.cmd(f"/group {PEER_GROUP}")
+        await PEER.cmd(f"/add {PEER_GROUP} {name} member")
+        joined = await PEER.wait_event(
+            {"joinedGroupMember", "connectedToGroupMember"}, timeout=90)
+        if joined is None:
+            errors.append("le bot n'a pas rejoint le groupe côté pair (pas de joinedGroupMember)")
+            return
+        await asyncio.sleep(3)           # laisse les connexions membre↔membre s'établir
+        await PEER.cmd(f"#{PEER_GROUP} bonjour du groupe de test")
+        await asyncio.sleep(2)
+        await PEER.cmd(f"/mr {PEER_GROUP} {name} admin")
+        await asyncio.sleep(2)
+        await PEER.cmd(f"/gp {PEER_GROUP} {PEER_GROUP}2")
+        await asyncio.sleep(2)
+    except (PeerError, asyncio.TimeoutError) as e:
+        errors.append(str(e))
 
 
 def write_summary(results, args):
@@ -1944,6 +2171,9 @@ async def main():
                         help="secondes d'attente du message retour après le ping (défaut 90)")
     parser.add_argument("--extra-wait", type=int, default=0,
                         help="secondes par étape humaine de T15-T17 (0 = étapes humaines non jouées, WARN)")
+    parser.add_argument("--peer-url", default=None,
+                        help="WebSocket d'un second client simplex-chat (« faux téléphone ») qui "
+                             "joue les étapes humaines de T12/T15/T16/T17 : run sans intervention")
     parser.add_argument("--frames-out", default=None,
                         help="fichier JSON où écrire les trames brutes observées par T15-T17 "
                              "(à ANONYMISER avant de les publier)")
@@ -1959,6 +2189,18 @@ async def main():
     parser.add_argument("--summary", default=None, help="fichier pour le résumé markdown (CI)")
     global ARGS
     ARGS = parser.parse_args()
+
+    global PEER
+    if ARGS.peer_url:
+        PEER = Peer(ARGS.peer_url)
+        try:
+            await PEER.start()
+            print(f"Pair autonome connecté : {ARGS.peer_url} (étapes humaines automatisées)",
+                  flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"Pair autonome injoignable ({e}) : étapes humaines non automatisées",
+                  flush=True)
+            PEER = None
 
     skipped = {s.strip() for s in ARGS.skip.split(",") if s.strip()}
     results = {k: Result(v) for k, v in TESTS.items() if k not in skipped}
@@ -1998,6 +2240,8 @@ async def main():
                 results[key].fail(f"exception inattendue : {e}")
     finally:
         await stop_listener()
+        if PEER is not None:
+            await PEER.stop()
 
     for raw_ev in EVENTS:
         t = resp_of(raw_ev).get("type")

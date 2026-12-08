@@ -419,6 +419,8 @@ check("name: Docker Build and Publish" in workflow, "pin-release.yml's trigger n
 check('"t14": test_t14_address_settings' in (ROOT / "tests/ws-validate.py").read_text(),
       "ws-validate.py registers T14 (real-daemon address settings)")
 _wsv = (ROOT / "tests/ws-validate.py").read_text()
+check("--temp-folder" in (ROOT / "entrypoint.sh").read_text(),
+      "entrypoint keeps the CLI temp folder on the files volume (--temp-folder)")
 for _t, _fn in (("t15", "test_t15_reactions"), ("t16", "test_t16_voice"), ("t17", "test_t17_groups")):
     check(f'"{_t}": {_fn}' in _wsv, f"ws-validate.py registers {_t.upper()}")
 check("--extra-wait" in all_workflows.get(workflow_dir / "ws-validation.yml", ""),

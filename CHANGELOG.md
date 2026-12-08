@@ -46,6 +46,13 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ### Changed
 
+- Validation (autonomous peer): the peer's group commands use ids (`/_add #gid cid`,
+  `/_member role #gid memberId`) instead of a contact name read from the CLI (a real
+  run produced an empty name: "Failed reading: empty"); the T12 auto-reply task is
+  now kept referenced (an unreferenced asyncio task can be garbage-collected and
+  silently stop) and reports any exception; T16 resolves the relative `filePath` of
+  `rcvFileComplete` against `--inbox-dir` to check permissions; the peer's events are
+  written to `--frames-out` (`peer_*`).
 - `ws-validation.yml` runs **without any human**: a second simplex-chat (same binary,
   extracted from the tested image) plays the phone — it opens the invitation link,
   answers the ping, reacts, sends a voice message and drives a group (create, add

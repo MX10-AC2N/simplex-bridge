@@ -15,9 +15,12 @@ on:
       incoming_wait:
         description: "Fenêtre pour répondre au ping depuis le téléphone (secondes)"
         default: "99"
+      peer:
+        description: "Pair autonome (faux téléphone) : aucun humain nécessaire. false = étapes jouées à la main"
+        default: "true"
       extra_wait:
-        description: "Secondes par étape humaine de T15-T17 (réactions, vocal, groupes) ; 0 = non jouées"
-        default: "0"
+        description: "Mode manuel (peer=false) : secondes par étape humaine de T15-T17 ; 0 = non jouées"
+        default: "120"
 
 concurrency:
   group: ws-validation-${{ github.ref }}
@@ -61,14 +64,42 @@ jobs:
           docker compose logs --no-color
           exit 1
 
+      # Second client SimpleX = « faux téléphone » : même binaire que le bridge (extrait
+      # de l'image testée, donc même version), base vierge, API WebSocket sur 5226.
+      # Il remplace l'humain : il ouvre le lien d'invitation, répond au ping, réagit,
+      # envoie un vocal et pilote un groupe (voir tests/ws-validate.py, « PAIR AUTONOME »).
+      - name: Start autonomous peer (fake phone)
+        if: ${{ inputs.peer != 'false' }}
+        run: |
+          mkdir -p peer/files peer/tmp
+          BIN="$(docker exec simplex-bridge sh -c 'command -v simplex-chat')"
+          docker cp "simplex-bridge:${BIN}" peer/simplex-chat
+          chmod +x peer/simplex-chat
+          nohup peer/simplex-chat -d peer/db -p 5226 --user-display-name phone -y \
+            --files-folder peer/files --temp-folder peer/tmp \
+            < /dev/null > peer/peer.log 2>&1 &
+          for i in $(seq 1 60); do
+            if timeout 2 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/5226' 2>/dev/null; then
+              echo "Pair prêt après ${i} tentatives"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Pair injoignable sur 5226"
+          cat peer/peer.log || true
+          exit 1
+
       - name: Run WebSocket validation suite
         env:
+          PEER: ${{ inputs.peer || 'true' }}
           DURATION: ${{ inputs.duration || 60 }}
           CONTACT_WAIT: ${{ inputs.contact_wait || 90 }}
           INCOMING_WAIT: ${{ inputs.incoming_wait || 90 }}
           EXTRA_WAIT: ${{ inputs.extra_wait || 0 }}
         run: |
-          python3 tests/ws-validate.py \
+          PEER_ARGS=()
+          if [ "$PEER" != "false" ]; then PEER_ARGS=(--peer-url ws://127.0.0.1:5226); fi
+          python3 tests/ws-validate.py "${PEER_ARGS[@]}" \
             --url ws://127.0.0.1:5225 \
             --duration "$DURATION" \
             --contact-wait "$CONTACT_WAIT" \
@@ -79,7 +110,11 @@ jobs:
 
       - name: Export bridge logs
         if: always()
-        run: docker compose logs --no-color --timestamps > bridge-logs.txt || true
+        run: |
+          docker compose logs --no-color --timestamps > bridge-logs.txt || true
+          if [ -f peer/peer.log ]; then
+            { echo; echo "===== pair autonome (peer/peer.log) ====="; cat peer/peer.log; } >> bridge-logs.txt
+          fi
 
       - name: Upload logs
         if: always()

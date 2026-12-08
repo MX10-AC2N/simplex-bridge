@@ -93,7 +93,7 @@ Prenez la ligne `Digest:` du haut, pas celle d'une plateforme. Évitez
 | `SIMPLEX_MARK_READ` | true | Marquer les messages comme lus. Mettre `false` pour que Home Assistant affiche les compteurs de non-lus |
 | `SIMPLEX_TOR` | false | Passe `-x` : fait transiter **tout** le trafic par un proxy SOCKS5 sur `127.0.0.1:9050`. L'image n'embarque aucun client Tor ; sans proxy à cette adresse, le conteneur démarre mais n'atteint aucun serveur |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | Timeout de démarrage WebSocket (secondes) |
-| `SIMPLEX_FILES_DIR` | `/data/received_files` | Dossier utilisé par le CLI pour les pièces jointes reçues (`--files-folder`) |
+| `SIMPLEX_FILES_DIR` | `/data/received_files` | Dossier utilisé par le CLI pour les pièces jointes reçues (`--files-folder`) ; son sous-dossier `.tmp/` sert de dossier temporaire du CLI (`--temp-folder`), gardé sur le même volume pour que les téléchargements puissent être renommés en place |
 | `SIMPLEX_DNS_CHECK_HOST` | smp5.simplex.im | Hôte du précontrôle DNS |
 | `SIMPLEX_SOCAT_PORT` | non définie | Port d'écoute socat optionnel |
 | `SIMPLEX_SOCAT_BIND` | `0.0.0.0` | Adresse IPv4 d'écoute de socat (uniquement avec `SIMPLEX_SOCAT_PORT`) |

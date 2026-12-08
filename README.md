@@ -90,7 +90,7 @@ moves with `main`.
 | `SIMPLEX_MARK_READ` | true | Automatically mark messages as read. Set `false` if Home Assistant should show unread counters |
 | `SIMPLEX_TOR` | false | Pass `-x`: route **all** traffic through a SOCKS5 proxy at `127.0.0.1:9050`. The image ships no Tor client; without one listening there the container starts but cannot reach any server |
 | `SIMPLEX_STARTUP_TIMEOUT` | 15 | WebSocket startup timeout (seconds) |
-| `SIMPLEX_FILES_DIR` | `/data/received_files` | Directory used by the CLI for received attachments (`--files-folder`) |
+| `SIMPLEX_FILES_DIR` | `/data/received_files` | Directory used by the CLI for received attachments (`--files-folder`); its `.tmp/` subfolder is the CLI temp folder (`--temp-folder`), kept on the same volume so downloads can be renamed into place |
 | `SIMPLEX_DNS_CHECK_HOST` | smp5.simplex.im | DNS preflight hostname |
 | `SIMPLEX_SOCAT_PORT` | unset | Optional socat listener port |
 | `SIMPLEX_SOCAT_BIND` | `0.0.0.0` | IPv4 address the socat listener binds to (only used with `SIMPLEX_SOCAT_PORT`) |

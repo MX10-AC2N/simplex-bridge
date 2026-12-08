@@ -305,7 +305,15 @@ gosu "$PUID:$PGID" chmod -R a+rX "$SIMPLEX_FILES_DIR" 2>/dev/null || true
 umask 0022
 
 # ── Build extra flags ──────────────────────────────────────────────
-FLAGS=(-d "$DATA_DIR/simplex" -p 5225 --files-folder "$SIMPLEX_FILES_DIR")
+# FIX — received files never completed ("renameFile ... Invalid cross-device link",
+# seen on a real CLI 7.1.5 run): the CLI decrypts a download in the system temp
+# directory (/tmp, container layer) then renames it into the files folder, which is a
+# separate volume (simplex-inbox) — rename(2) cannot cross filesystems. Keep the temp
+# folder INSIDE the files folder so both are on the same filesystem.
+SIMPLEX_TEMP_DIR="$SIMPLEX_FILES_DIR/.tmp"
+gosu "$PUID:$PGID" mkdir -p "$SIMPLEX_TEMP_DIR"
+
+FLAGS=(-d "$DATA_DIR/simplex" -p 5225 --files-folder "$SIMPLEX_FILES_DIR" --temp-folder "$SIMPLEX_TEMP_DIR")
 
 # v7.x auto-migrates older DB schemas non-interactively with this flag;
 # without it a v6-era data dir triggers an interactive "Continue (y/N)" prompt

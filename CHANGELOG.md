@@ -20,6 +20,12 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ### Fixed
 
+- **Received files (voice, images, files) never completed**: the CLI decrypts a
+  download in `/tmp` and renames it into the files folder, which is the separate
+  `simplex-inbox` volume, so `rename(2)` failed with "Invalid cross-device link"
+  (found by T16 on a real CLI 7.1.5 run). The entrypoint now passes
+  `--temp-folder $SIMPLEX_FILES_DIR/.tmp` so both are on the same filesystem.
+
 - Validation (T12): the ping was sent as soon as the contact appeared, while its
   connection was still `accepted`, and the CLI rejected it (`contactNotReady`);
   the error check also read the wrong variable, so the rejection went unnoticed.
@@ -27,6 +33,8 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 - Validation (T17): a system item (`rcvGroupE2EEInfo`) was taken for a group
   message; a positive list of user content types is used. A refusal with
   `groupUserRole` (bot invited as observer) is a WARN, not a FAIL.
+- Validation (T17): the test WebSocket no longer dies on a client keepalive
+  timeout during the long wait (`ping_interval=None`).
 - Validation (T17): the human steps share one window and may be done in any
   order (sequential windows missed events); the bot joins the group as soon as
   the invitation arrives.
@@ -37,6 +45,12 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
   limit reactions to 3 per message from a fixed emoji set).
 
 ### Changed
+
+- `ws-validation.yml` runs **without any human**: a second simplex-chat (same binary,
+  extracted from the tested image) plays the phone — it opens the invitation link,
+  answers the ping, reacts, sends a voice message and drives a group (create, add
+  the bot, write, change its role, rename). `ws-validate.py --peer-url`. Manual mode
+  stays available with the `peer: false` input.
 
 - AGENTS.md brought in line with the code (baseline v1.6.1 / CLI 7.1.5,
   T01-T17, roadmap without multi-profile).

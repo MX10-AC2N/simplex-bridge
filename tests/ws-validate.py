@@ -828,7 +828,7 @@ async def test_t12_pairing_and_send(results):
             PAIR["contact_id"] = await lookup_contact_id(ws, recipient)
         if PEER is not None:
             # référence conservée : une tâche sans référence peut être ramassée en cours de route
-            PEER_TASKS.append(asyncio.create_task(peer_autoreply()))
+            BG_TASKS.append(asyncio.create_task(peer_autoreply()))
 
         # --- attente d'une VRAIE réponse utilisateur, avec compte à rebours
         window = ARGS.incoming_wait
@@ -1186,12 +1186,17 @@ GROUP_EVENT_REQUIRED = {
     "receivedGroupInvitation": ("groupInfo",),
     "userJoinedGroup": ("groupInfo",),
     "joinedGroupMember": ("groupInfo", "member"),
+    # Ce que le BOT voit quand un autre membre arrive (run réel du 2026-12-09 : jamais
+    # joinedGroupMember, qui est vu par le propriétaire) : « en cours de connexion », puis connecté.
+    "joinedGroupMemberConnecting": ("groupInfo", "member"),
+    "connectedToGroupMember": ("groupInfo", "member"),
     "memberRole": ("groupInfo", "byMember", "member", "fromRole", "toRole"),
     # quand c'est le bot lui-même dont le rôle change, le CLI émet memberRoleUser (le run
     # réel du 2026-12-08 n'a vu aucun memberRole alors que le pair avait bien promu le bot)
     "memberRoleUser": ("groupInfo", "member", "fromRole", "toRole"),
     "leftMember": ("groupInfo", "member"),
     "deletedMember": ("groupInfo", "byMember", "deletedMember"),
+    "deletedMemberUser": ("groupInfo", "member"),
     "groupUpdated": ("fromGroup", "toGroup"),
 }
 # Événements conservés dans --frames-out même si le test correspondant n'a pas tourné
@@ -1206,7 +1211,7 @@ GROUP_STEPS_CLI_DEFAULT = "invite,message,role,rename"
 GROUP_STEP_DEFS = {
     "invite": ({"receivedGroupInvitation", "userJoinedGroup"},
                "INVITEZ LE BOT dans un groupe (le test tentera de rejoindre le groupe)"),
-    "join": ({"joinedGroupMember"}, "FAITES REJOINDRE un autre membre dans ce groupe"),
+    "join": ({"joinedGroupMember", "joinedGroupMemberConnecting", "connectedToGroupMember"}, "FAITES REJOINDRE un autre membre dans ce groupe"),
     "message": ({"newChatItems"}, "ÉCRIVEZ un message dans ce groupe"),
     "role": ({"memberRole", "memberRoleUser"}, "CHANGEZ LE RÔLE d'un membre (le bot lui-même convient)"),
     "rename": ({"groupUpdated"}, "RENOMMEZ le groupe"),
@@ -1876,7 +1881,7 @@ async def test_t17_groups(results):
 
         if PEER_TASKS:
             # le scénario du pair peut finir APRÈS que le bot a tout observé
-            _, unfinished = await asyncio.wait(PEER_TASKS, timeout=150 if EXTRAS else 40)
+            _, unfinished = await asyncio.wait(PEER_TASKS, timeout=(GROUP_SETTLE * 8 + 60) if EXTRAS else (GROUP_SETTLE * 3 + 40))
             if unfinished:
                 peer_errors.append("scénario du pair non terminé à temps")
         for e in peer_errors:
@@ -1922,7 +1927,12 @@ async def test_t17_groups(results):
 
 PEER = None            # instance Peer quand --peer-url est donné
 PEER_GROUP = "famille"
+# Délai (s) laissé au bot pour être connecté au groupe avant chaque action du pair.
+# Surchargé par WS_VALIDATE_SETTLE (le test avec faux démon le met à 0.2).
+PONG_INTERVAL = float(os.environ.get("WS_VALIDATE_PONG", "15"))
+GROUP_SETTLE = float(os.environ.get("WS_VALIDATE_SETTLE", "20"))
 EXTRAS = []            # pairs supplémentaires (3e participant) : arrivée, départ, retrait
+BG_TASKS = []          # tâches de fond à garder référencées (réponse T12)
 PEER_TASKS = []        # tâches de fond du scénario, attendues en fin de T17
 
 
@@ -2061,8 +2071,15 @@ async def peer_autoreply():
     try:
         await peer_wait_ping(timeout=180)
         await peer_ensure_bot_contact()
-        await PEER.cmd(text_cmd(f"@{PEER.bot_cid}", "pong depuis le pair de test"))
-        print("   (pair) réponse « pong » envoyée au bot", flush=True)
+        # Run réel du 2026-12-09 : un « pong » envoyé aussitôt après la réception du ping
+        # n'est jamais arrivé au bot (le vocal envoyé plus tard, si). On le renvoie donc
+        # trois fois à 15 s d'intervalle et on journalise la réponse du CLI.
+        for attempt in range(3):
+            resp = await PEER.cmd(text_cmd(f"@{PEER.bot_cid}", f"pong depuis le pair de test ({attempt + 1})"))
+            statuses = [as_dict(as_dict(chat_item_of(e)[1].get("meta")).get("itemStatus")).get("type")
+                        for e in resp.get("chatItems") or []]
+            print(f"   (pair) « pong » {attempt + 1}/3 envoyé : {resp.get('type')} {statuses}", flush=True)
+            await asyncio.sleep(PONG_INTERVAL)
     except Exception as e:  # noqa: BLE001 — tâche de fond : toujours dire pourquoi
         print(f"   (pair) réponse automatique impossible : {type(e).__name__}: {e}", flush=True)
 
@@ -2112,7 +2129,10 @@ async def peer_group_scenario(errors):
             errors.append("le bot n'a pas rejoint le groupe côté pair (pas de joinedGroupMember)")
             return
         member = as_dict(joined.get("member")) or as_dict(joined.get("toMember"))
-        await asyncio.sleep(3)           # laisse les connexions membre↔membre s'établir
+        # Run réel : message (+3 s) et rôle (+5 s) n'ont jamais atteint le bot, alors que le
+        # renommage (+7 s) oui : le bot n'est connecté au groupe qu'un peu après que le
+        # propriétaire le voit « joinedGroupMember ». On laisse 20 s avant d'écrire.
+        await asyncio.sleep(GROUP_SETTLE)
         await PEER.cmd(text_cmd(f"#{gid}", "bonjour du groupe de test"))
         await asyncio.sleep(2)
         if member.get("groupMemberId") is not None:
@@ -2165,7 +2185,7 @@ async def extras_scenario(gid, bot_member_id, errors):
     if EXTRAS:
         try:
             _, egid = await extra_join(EXTRAS[0], gid, errors, "pair 3")
-            await asyncio.sleep(8)            # le bot doit avoir été présenté au nouveau membre
+            await asyncio.sleep(GROUP_SETTLE)  # le bot doit avoir été présenté au nouveau membre
             await EXTRAS[0].cmd(f"/_leave #{egid}")
             await asyncio.sleep(5)
         except Exception as e:  # noqa: BLE001
@@ -2173,7 +2193,7 @@ async def extras_scenario(gid, bot_member_id, errors):
     if len(EXTRAS) > 1:
         try:
             member_id, _ = await extra_join(EXTRAS[1], gid, errors, "pair 4")
-            await asyncio.sleep(8)
+            await asyncio.sleep(GROUP_SETTLE)
             if member_id is None:
                 raise PeerError("groupMemberId du pair 4 introuvable")
             await PEER.cmd(f"/_remove #{gid} {member_id}")

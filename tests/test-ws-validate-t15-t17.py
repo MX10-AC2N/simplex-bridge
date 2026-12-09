@@ -227,7 +227,8 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None, extras=()
             "--extra-wait", str(extra_wait), "--frames-out", frames, "--summary", summary,
             "--voice-dir", os.path.join(tmp, "v"), *peer_args,
             "--skip", "t07,t08,t09,t13,t14,t11,t06",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "WS_VALIDATE_SETTLE": "0.2", "WS_VALIDATE_PONG": "0.2"})
         out, _ = await asyncio.wait_for(proc.communicate(), 120)
         if peer_server is not None:
             peer_server.close()

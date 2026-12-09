@@ -903,11 +903,19 @@ async def diag_t12_chats(ws):
     """Diagnostic : ce que contiennent réellement les bases du bot et du pair pour ce contact
     (distingue « texte jamais livré » de « livré mais événement non vu »)."""
     try:
-        cid = PAIR.get("contact_id")
-        if cid is not None:
+        # côté bot : on parcourt les fils 1..8 (le contactId choisi par le test peut ne pas être
+        # celui du pair) et on affiche le type brut de la réponse quand aucun item n'est lisible
+        for cid in range(1, 9):
             ok, data = await rpc(ws, f"/_get chat @{cid} count=15")
-            lines = summarize_chat_items(resp_obj(data)) if ok else [f"réponse absente ({data!r:.80})"]
-            print(f"   (diag) base du BOT, fil @{cid} : " + (" | ".join(lines) or "vide"), flush=True)
+            robj = resp_obj(data) if ok else {}
+            lines = summarize_chat_items(robj)
+            ci = as_dict(as_dict(as_dict(robj.get("chat")).get("chatInfo")).get("contact"))
+            who = ci.get("localDisplayName")
+            if lines:
+                print(f"   (diag) base du BOT, fil @{cid} ({who}) : " + " | ".join(lines), flush=True)
+            else:
+                print(f"   (diag) base du BOT, fil @{cid} : aucun item lisible — réponse {robj.get('type') or data!r:.120}"
+                      + (f" {json.dumps(robj.get('chatError'))[:160]}" if robj.get("chatError") else ""), flush=True)
         if PEER is not None and PEER.bot_cid is not None:
             resp = await PEER.cmd(f"/_get chat @{PEER.bot_cid} count=15")
             print(f"   (diag) base du PAIR, fil @{PEER.bot_cid} : "

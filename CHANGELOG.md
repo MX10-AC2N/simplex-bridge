@@ -46,6 +46,13 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ### Changed
 
+- Validation (T17, third and fourth participants): two more simplex-chat clients
+  (`--extra-peer-url`, ports 5227/5228) let the autonomous run also produce
+  `joinedGroupMember` (arrival), `leftMember` (one leaves) and `deletedMember` (the
+  owner removes the other), which a single peer cannot. The bot's own promotion
+  arrives as `memberRoleUser`, now accepted for the role step (a real run saw no
+  `memberRole`). The group text is sent with `/_send #gid json`.
+
 - Validation (autonomous peer): the peer's group commands use ids (`/_add #gid cid`,
   `/_member role #gid memberId`) instead of a contact name read from the CLI (a real
   run produced an empty name: "Failed reading: empty"); the T12 auto-reply task is

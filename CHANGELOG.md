@@ -46,6 +46,16 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ### Changed
 
+- Validation (T17), from the first fully autonomous run: the bot never sees
+  `joinedGroupMember` for another member's arrival (that is the owner's event); it sees
+  `joinedGroupMemberConnecting` then `connectedToGroupMember`, now accepted for the
+  `join` step. The peer waits 20 s after the bot joins before writing, changing the role
+  and removing members (a message sent 3 s after the join and a role change 5 s after
+  never reached the bot, a rename 7 s after did). The T12 "pong" is sent three times
+  (the first one, sent right after the ping arrived, was lost) and its CLI status logged.
+  The `chatError` event seen at the end of runs is the benign `connectionNotFound`
+  emitted when a member's connection is deleted.
+
 - Validation (T17, third and fourth participants): two more simplex-chat clients
   (`--extra-peer-url`, ports 5227/5228) let the autonomous run also produce
   `joinedGroupMember` (arrival), `leftMember` (one leaves) and `deletedMember` (the

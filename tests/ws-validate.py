@@ -1187,6 +1187,9 @@ GROUP_EVENT_REQUIRED = {
     "userJoinedGroup": ("groupInfo",),
     "joinedGroupMember": ("groupInfo", "member"),
     "memberRole": ("groupInfo", "byMember", "member", "fromRole", "toRole"),
+    # quand c'est le bot lui-même dont le rôle change, le CLI émet memberRoleUser (le run
+    # réel du 2026-12-08 n'a vu aucun memberRole alors que le pair avait bien promu le bot)
+    "memberRoleUser": ("groupInfo", "member", "fromRole", "toRole"),
     "leftMember": ("groupInfo", "member"),
     "deletedMember": ("groupInfo", "byMember", "deletedMember"),
     "groupUpdated": ("fromGroup", "toGroup"),
@@ -1198,13 +1201,14 @@ OBSERVED_TYPES = {"chatError", "rcvFileProgressXFTP", "chatItemReaction", "rcvFi
                   *GROUP_EVENT_REQUIRED}
 GROUP_STEPS_ALL = ["invite", "join", "message", "role", "rename", "leave", "remove"]
 GROUP_STEPS_DEFAULT = ["invite", "message", "role", "rename"]
+GROUP_STEPS_CLI_DEFAULT = "invite,message,role,rename"
 # étape -> (types d'événement attendus, consigne affichée)
 GROUP_STEP_DEFS = {
     "invite": ({"receivedGroupInvitation", "userJoinedGroup"},
                "INVITEZ LE BOT dans un groupe (le test tentera de rejoindre le groupe)"),
     "join": ({"joinedGroupMember"}, "FAITES REJOINDRE un autre membre dans ce groupe"),
     "message": ({"newChatItems"}, "ÉCRIVEZ un message dans ce groupe"),
-    "role": ({"memberRole"}, "CHANGEZ LE RÔLE d'un membre (le bot lui-même convient)"),
+    "role": ({"memberRole", "memberRoleUser"}, "CHANGEZ LE RÔLE d'un membre (le bot lui-même convient)"),
     "rename": ({"groupUpdated"}, "RENOMMEZ le groupe"),
     "leave": ({"leftMember"}, "FAITES QUITTER le groupe à un membre"),
     "remove": ({"deletedMember"}, "RETIREZ un membre du groupe"),
@@ -1783,7 +1787,9 @@ async def test_t17_groups(results):
     automatique dans le groupe."""
     r = results["t17"]
     fails, warns, oks = [], [], []
-    wanted = GROUP_STEPS_ALL if ARGS.group_steps.strip() == "all" else \
+    all_steps = ARGS.group_steps.strip() == "all" or (
+        PEER is not None and len(EXTRAS) >= 2 and ARGS.group_steps == GROUP_STEPS_CLI_DEFAULT)
+    wanted = GROUP_STEPS_ALL if all_steps else \
         [s.strip() for s in ARGS.group_steps.split(",") if s.strip()]
     steps = [s for s in GROUP_STEPS_ALL if s in wanted]
     unknown = [s for s in wanted if s not in GROUP_STEPS_ALL]
@@ -1804,11 +1810,11 @@ async def test_t17_groups(results):
         if PEER is not None and pending:
             PEER_TASKS.append(asyncio.create_task(peer_group_scenario(peer_errors)))
         if pending:
-            total = step_window() * 2
+            total = step_window() * (6 if (PEER is not None and EXTRAS) else 2)
             print("   >>> DANS LE DÉSORDRE, en " + f"{total} s au plus : "
                   + " ; ".join(f"{i + 1}) {GROUP_STEP_DEFS[x][1]}" for i, x in enumerate(pending)),
                   flush=True)
-        deadline = time.monotonic() + (step_window() * 2)
+        deadline = time.monotonic() + (step_window() * (6 if (PEER is not None and EXTRAS) else 2))
         idx = base_events_idx()
         last_mark = None
         while pending and time.monotonic() < deadline:
@@ -1868,11 +1874,11 @@ async def test_t17_groups(results):
                         print("   >>> LE BOT A REJOINT LE GROUPE : écrivez maintenant un message, "
                               "changez un rôle, renommez le groupe", flush=True)
 
-        for t in PEER_TASKS:
-            try:
-                await asyncio.wait_for(t, 10)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                peer_errors.append("scénario du pair non terminé")
+        if PEER_TASKS:
+            # le scénario du pair peut finir APRÈS que le bot a tout observé
+            _, unfinished = await asyncio.wait(PEER_TASKS, timeout=150 if EXTRAS else 40)
+            if unfinished:
+                peer_errors.append("scénario du pair non terminé à temps")
         for e in peer_errors:
             warns.append(f"pair autonome : {e}")
         for step in pending:
@@ -1916,6 +1922,7 @@ async def test_t17_groups(results):
 
 PEER = None            # instance Peer quand --peer-url est donné
 PEER_GROUP = "famille"
+EXTRAS = []            # pairs supplémentaires (3e participant) : arrivée, départ, retrait
 PEER_TASKS = []        # tâches de fond du scénario, attendues en fin de T17
 
 
@@ -2106,7 +2113,7 @@ async def peer_group_scenario(errors):
             return
         member = as_dict(joined.get("member")) or as_dict(joined.get("toMember"))
         await asyncio.sleep(3)           # laisse les connexions membre↔membre s'établir
-        await PEER.cmd(f"#{gname} bonjour du groupe de test")
+        await PEER.cmd(text_cmd(f"#{gid}", "bonjour du groupe de test"))
         await asyncio.sleep(2)
         if member.get("groupMemberId") is not None:
             await PEER.cmd(f"/_member role #{gid} {member['groupMemberId']} admin")
@@ -2117,8 +2124,62 @@ async def peer_group_scenario(errors):
         await asyncio.sleep(2)
         await PEER.cmd(f"/gp {gname} {gname}2")
         await asyncio.sleep(2)
+        if EXTRAS:
+            await extras_scenario(gid, member.get("groupMemberId"), errors)
     except Exception as e:  # noqa: BLE001
         errors.append(f"{type(e).__name__}: {e}")
+
+
+async def extra_join(extra, gid, errors, label):
+    """Le propriétaire (PEER) invite `extra` dans le groupe ; `extra` accepte.
+    Retourne le groupMemberId de `extra` côté propriétaire, et son groupId côté `extra`."""
+    start = len(PEER.events)
+    resp = await PEER.cmd("/connect")                       # lien d'invitation du propriétaire
+    m = LINK_RE.search(json.dumps(resp, ensure_ascii=False))
+    if not m:
+        raise PeerError(f"{label} : lien d'invitation introuvable dans la réponse de /connect")
+    await extra.cmd(f"/connect {m.group(0)}", timeout=ARGS.timeout * 3)
+    connected = await PEER.wait_event({"contactConnected"}, timeout=ARGS.contact_wait, start=start)
+    if connected is None:
+        raise PeerError(f"{label} : le propriétaire n'a pas vu la connexion du pair supplémentaire")
+    cid = as_dict(connected.get("contact")).get("contactId")
+    start = len(PEER.events)
+    await PEER.cmd(f"/_add #{gid} {cid} member")
+    inv = await extra.wait_event({"receivedGroupInvitation"}, timeout=120)
+    if inv is None:
+        raise PeerError(f"{label} : invitation de groupe non reçue")
+    extra_gid = as_dict(inv.get("groupInfo")).get("groupId")
+    await extra.cmd(f"/_join #{extra_gid}")
+    joined = await PEER.wait_event({"joinedGroupMember", "connectedToGroupMember"},
+                                   timeout=120, start=start)
+    if joined is None:
+        raise PeerError(f"{label} : arrivée non vue côté propriétaire")
+    return as_dict(joined.get("member")).get("groupMemberId"), extra_gid
+
+
+async def extras_scenario(gid, bot_member_id, errors):
+    """3e (et 4e) participant : le premier rejoint puis QUITTE le groupe (leftMember
+    côté bot), le second rejoint puis est RETIRÉ par le propriétaire (deletedMember).
+    L'arrivée (joinedGroupMember) est vue deux fois. Commandes par identifiants,
+    vérifiées hors-ligne : /_join #g, /_leave #g, /_remove #g memberId."""
+    if EXTRAS:
+        try:
+            _, egid = await extra_join(EXTRAS[0], gid, errors, "pair 3")
+            await asyncio.sleep(8)            # le bot doit avoir été présenté au nouveau membre
+            await EXTRAS[0].cmd(f"/_leave #{egid}")
+            await asyncio.sleep(5)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"pair 3 (arrivée/départ) : {type(e).__name__}: {e}")
+    if len(EXTRAS) > 1:
+        try:
+            member_id, _ = await extra_join(EXTRAS[1], gid, errors, "pair 4")
+            await asyncio.sleep(8)
+            if member_id is None:
+                raise PeerError("groupMemberId du pair 4 introuvable")
+            await PEER.cmd(f"/_remove #{gid} {member_id}")
+            await asyncio.sleep(5)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"pair 4 (arrivée/retrait) : {type(e).__name__}: {e}")
 
 
 def write_summary(results, args):
@@ -2194,6 +2255,9 @@ async def main():
                              "joue les étapes humaines de T12/T15/T16/T17 : run sans intervention")
     parser.add_argument("--inbox-dir", default="/data/received_files",
                         help="dossier des fichiers reçus vu du démon (chemins relatifs de rcvFileComplete)")
+    parser.add_argument("--extra-peer-url", action="append", default=[],
+                        help="WebSocket d'un pair SUPPLÉMENTAIRE (3e participant), à répéter : le 1er "
+                             "rejoint puis quitte le groupe, le 2e rejoint puis est retiré")
     parser.add_argument("--frames-out", default=None,
                         help="fichier JSON où écrire les trames brutes observées par T15-T17 "
                              "(à ANONYMISER avant de les publier)")
@@ -2221,6 +2285,16 @@ async def main():
             print(f"Pair autonome injoignable ({e}) : étapes humaines non automatisées",
                   flush=True)
             PEER = None
+
+    if PEER is not None:
+        for url in ARGS.extra_peer_url:
+            extra = Peer(url)
+            try:
+                await extra.start()
+                EXTRAS.append(extra)
+                print(f"Pair supplémentaire connecté : {url}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"Pair supplémentaire injoignable ({url} : {e})", flush=True)
 
     skipped = {s.strip() for s in ARGS.skip.split(",") if s.strip()}
     results = {k: Result(v) for k, v in TESTS.items() if k not in skipped}
@@ -2260,9 +2334,16 @@ async def main():
                 results[key].fail(f"exception inattendue : {e}")
     finally:
         await stop_listener()
+        for extra in EXTRAS:
+            await extra.stop()
         if PEER is not None:
             await PEER.stop()
 
+    for n, extra in enumerate(EXTRAS, start=3):
+        for ev in extra.events:
+            if ev.get("type") not in ("chatItemsStatusesUpdated", "sndFileProgressXFTP",
+                                      "rcvFileProgressXFTP"):
+                capture(f"peer{n}_{ev.get('type')}", json.dumps({"resp": ev}, ensure_ascii=False))
     if PEER is not None:
         for ev in PEER.events:
             if ev.get("type") not in ("chatItemsStatusesUpdated", "sndFileProgressXFTP",

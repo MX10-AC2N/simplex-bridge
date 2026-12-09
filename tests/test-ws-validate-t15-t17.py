@@ -62,6 +62,10 @@ def timeline(inbox_file):
             extra_dir={"groupMember": MEMBER})]},
         {"type": "memberRole", "groupInfo": GROUP_INFO, "byMember": MEMBER, "member": MEMBER,
          "fromRole": "member", "toRole": "admin"},
+        {"type": "joinedGroupMember", "groupInfo": GROUP_INFO, "member": MEMBER},
+        {"type": "leftMember", "groupInfo": GROUP_INFO, "member": MEMBER},
+        {"type": "deletedMember", "groupInfo": GROUP_INFO, "byMember": MEMBER, "deletedMember": MEMBER,
+         "withMessages": False},
         {"type": "groupUpdated", "fromGroup": GROUP_INFO, "toGroup": dict(GROUP_INFO, localDisplayName="x")},
     ]
 
@@ -142,9 +146,13 @@ class PeerMock:
     """Faux « téléphone » : un second démon WebSocket qui enregistre les commandes reçues
     (syntaxe vérifiée hors-ligne sur le binaire 7.1.5) et émet les événements côté pair."""
 
-    def __init__(self):
+    def __init__(self, owner=None, idx=0):
         self.clients = set()
         self.seen = []
+        self.owner = owner        # pour un pair supplémentaire : le propriétaire du groupe
+        self.idx = idx
+        self.extras = []          # pour le propriétaire : les pairs supplémentaires
+        self.connects = 0
 
     async def emit(self, resp):
         for c in list(self.clients):
@@ -166,11 +174,25 @@ class PeerMock:
                 if cmd == "/contacts":
                     resp = {"type": "contactsList", "contacts": [
                         {"contactId": CID, "localDisplayName": "phone"}]}
+                elif cmd == "/connect":
+                    resp = {"type": "invitation", "connLinkInvitation": {
+                        "connFullLink": f"https://smp1.simplex.im/i#link{self.connects}"}}
+                    asyncio.create_task(self.emit({"type": "contactConnected", "contact": {
+                        "contactId": 21 + self.connects, "localDisplayName": f"extra{self.connects}"}}))
+                    self.connects += 1
+                elif cmd.startswith("/_join ") and self.owner is not None:
+                    asyncio.create_task(self.owner.emit({"type": "joinedGroupMember", "member": {
+                        "groupMemberId": 30 + self.idx, "localDisplayName": f"extra{self.idx}"}}))
                 elif cmd.startswith("/group "):
                     resp = {"type": "groupCreated", "groupInfo": {"groupId": 9, "localDisplayName": "famille"}}
                 elif cmd.startswith("/_add "):
-                    asyncio.create_task(self.emit({"type": "joinedGroupMember", "member": {
-                        "groupMemberId": 4, "localDisplayName": "phone"}}))
+                    target = int(cmd.split()[2])
+                    if target >= 21 and self.extras:
+                        asyncio.create_task(self.extras[target - 21].emit({
+                            "type": "receivedGroupInvitation", "groupInfo": {"groupId": 50 + target - 21}}))
+                    else:
+                        asyncio.create_task(self.emit({"type": "joinedGroupMember", "member": {
+                            "groupMemberId": 4, "localDisplayName": "phone"}}))
                 await ws.send(json.dumps({"corrId": cid, "resp": resp}))
         except websockets.ConnectionClosed:
             pass
@@ -178,7 +200,7 @@ class PeerMock:
             self.clients.discard(ws)
 
 
-async def run_case(name, extra_wait, reject_reaction=False, peer=None):
+async def run_case(name, extra_wait, reject_reaction=False, peer=None, extras=()):
     tmp = tempfile.mkdtemp(prefix="t15t17-")
     inbox = os.path.join(tmp, "received.m4a")
     open(inbox, "wb").write(b"x")
@@ -194,6 +216,11 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None):
         if peer is not None:
             peer_server = await websockets.serve(peer.handler, "127.0.0.1", 0)
             peer_args = ["--peer-url", f"ws://127.0.0.1:{peer_server.sockets[0].getsockname()[1]}"]
+            extra_servers = []
+            for x in extras:
+                srv = await websockets.serve(x.handler, "127.0.0.1", 0)
+                extra_servers.append(srv)
+                peer_args += ["--extra-peer-url", f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}"]
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-I", VALIDATE, "--url", f"ws://127.0.0.1:{port}",
             "--timeout", "5", "--incoming-wait", "1", "--contact-wait", "2",
@@ -204,6 +231,8 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None):
         out, _ = await asyncio.wait_for(proc.communicate(), 120)
         if peer_server is not None:
             peer_server.close()
+            for srv in extra_servers:
+                srv.close()
     text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
     status = {}
     for key in ("T15", "T16", "T17"):
@@ -243,10 +272,24 @@ async def main():
     seen = peer.seen
     check(any(c.startswith(f"/_reaction @{CID} 7 on ") for c in seen), "pair : réaction sur le ping (itemId côté pair)")
     check(any(c.startswith(f"/_send @{CID} json ") and '"type":"voice"' in c for c in seen), "pair : vocal envoyé")
-    for expected in ("/group famille", f"/_add #9 {CID} member", "#famille bonjour",
+    for expected in ("/group famille", f"/_add #9 {CID} member", f"/_send #9 json ",
                      "/_member role #9 4 admin", "/gp famille famille2"):
         check(any(c.startswith(expected) for c in seen), f"pair : {expected}")
     check(any(c.startswith(f"/_send @{CID} json ") and "pong" in c for c in seen), "pair : réponse au ping (T12)")
+    # 3e et 4e participants : arrivée, départ, retrait.
+    owner = PeerMock()
+    e1, e2 = PeerMock(owner, 0), PeerMock(owner, 1)
+    owner.extras = [e1, e2]
+    st, text, out, frames, mock = await run_case("extras", extra_wait=0, peer=owner, extras=(e1, e2))
+    check(st["T17"] == "PASS", f"T17 PASS avec 3e/4e participants ({st['T17']})\n{text}\n{out[-1500:]}")
+    check(owner.seen.count("/connect") == 2, "propriétaire : 2 liens d'invitation pour les pairs supplémentaires")
+    check(any(c.startswith("/_add #9 21 member") for c in owner.seen) and
+          any(c.startswith("/_add #9 22 member") for c in owner.seen), "propriétaire : /_add des 2 pairs")
+    check(any(c.startswith("/_join #50") for c in e1.seen), "pair 3 : /_join de l'invitation")
+    check(any(c.startswith("/_leave #50") for c in e1.seen), "pair 3 : /_leave")
+    check(any(c.startswith("/_remove #9 31") for c in owner.seen), "propriétaire : /_remove du pair 4 (groupMemberId)")
+    cap = json.load(open(frames, encoding="utf-8"))
+    check("t17_join" in cap and "t17_leave" in cap and "t17_remove" in cap, "trames join/leave/remove capturées")
     print("TOUT OK")
 
 

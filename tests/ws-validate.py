@@ -865,6 +865,7 @@ async def test_t12_pairing_and_send(results):
                 last_mark = mark
             await asyncio.sleep(1)
         test_t12_pairing_and_send._drain_done = False
+        await diag_t12_chats(ws)
         if got_reply:
             notes.append("message(s) retour reçu(s) du téléphone (directRcv, non-système) : "
                          + "; ".join(f"de=@{c} [{k}] {p!r}" for _, c, k, p in received_notes))
@@ -881,6 +882,38 @@ async def test_t12_pairing_and_send(results):
                 "après la fin du run (volume détruit)."
             )
             results["t12"].warn(" ; ".join(notes))
+
+
+def summarize_chat_items(resp, limit=12):
+    """Résumé lisible (direction, type de contenu, statut, texte) des items d'une réponse /_get chat."""
+    chat = as_dict(resp.get("chat")) if isinstance(resp, dict) else {}
+    out = []
+    for it in (chat.get("chatItems") or [])[-limit:]:
+        it = as_dict(it)
+        content = as_dict(it.get("content"))
+        mc = as_dict(content.get("msgContent"))
+        meta = as_dict(it.get("meta"))
+        out.append(f"{as_dict(it.get('chatDir')).get('type')}/{content.get('type')}"
+                   f"/{mc.get('type')} statut={as_dict(meta.get('itemStatus')).get('type')}"
+                   f" texte={str(mc.get('text') or meta.get('itemText') or '')[:40]!r}")
+    return out
+
+
+async def diag_t12_chats(ws):
+    """Diagnostic : ce que contiennent réellement les bases du bot et du pair pour ce contact
+    (distingue « texte jamais livré » de « livré mais événement non vu »)."""
+    try:
+        cid = PAIR.get("contact_id")
+        if cid is not None:
+            ok, data = await rpc(ws, f"/_get chat @{cid} count=15")
+            lines = summarize_chat_items(resp_obj(data)) if ok else [f"réponse absente ({data!r:.80})"]
+            print(f"   (diag) base du BOT, fil @{cid} : " + (" | ".join(lines) or "vide"), flush=True)
+        if PEER is not None and PEER.bot_cid is not None:
+            resp = await PEER.cmd(f"/_get chat @{PEER.bot_cid} count=15")
+            print(f"   (diag) base du PAIR, fil @{PEER.bot_cid} : "
+                  + (" | ".join(summarize_chat_items(resp)) or "vide"), flush=True)
+    except Exception as e:  # noqa: BLE001 — diagnostic seulement
+        print(f"   (diag) impossible : {type(e).__name__}: {e}", flush=True)
 
 
 KEY_PATH_RE = re.compile(r"content|msg|text|file|image|video|caption|audio|itemText", re.I)

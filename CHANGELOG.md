@@ -6,6 +6,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 ## [Unreleased]
 
 ### Added
+- `ws-validate.py` T12 : diagnostic `(diag)` — contenu réel (direction, type, statut, texte) des fils du bot et du pair après la fenêtre, pour distinguer « texte du pair jamais livré » de « livré mais événement non vu » (run du 2026-12-09 : pong/messages de groupe/rôle du pair absents côté bot).
 
 - Validation: T15 (reactions), T16 (voice messages) and T17 (groups) in
   `tests/ws-validate.py`, per `docs/T15-T17-validation-spec.md`. They observe

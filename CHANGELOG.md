@@ -6,6 +6,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 ## [Unreleased]
 
 ### Added
+- `ws-validate.py` : l'écoute d'événements se reconnecte désormais (sans keepalive) et expose ses compteurs (`LISTENER_STATS`) — le run du 2026-12-10 montre que le démon reçoit les textes du pair (`rcvNew` dans sa base) alors que le test ne les voit pas en événement.
 - `ws-validate.py` T12 : diagnostic `(diag)` — contenu réel (direction, type, statut, texte) des fils du bot et du pair après la fenêtre, pour distinguer « texte du pair jamais livré » de « livré mais événement non vu » (run du 2026-12-09 : pong/messages de groupe/rôle du pair absents côté bot).
 
 - Validation: T15 (reactions), T16 (voice messages) and T17 (groups) in

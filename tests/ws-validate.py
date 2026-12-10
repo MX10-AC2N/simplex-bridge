@@ -1913,6 +1913,8 @@ async def test_t17_groups(results):
         idx = base_events_idx()
         last_mark = None
         while pending and time.monotonic() < deadline:
+            for _w in list(DRAIN_WS):
+                await drain_ws(_w)
             if idx >= len(EVENTS):
                 remaining = int(deadline - time.monotonic())
                 if remaining // 10 != last_mark:

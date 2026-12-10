@@ -2325,6 +2325,154 @@ def write_summary(results, args):
 
 # ---------------------------------------------------------------- main
 
+# ================================================================ T18 : gestion de groupe par le bot
+# Le BOT crée un groupe, invite le pair autonome, liste les membres, change son rôle
+# (observer, moderator, admin, owner), renomme le groupe puis retire le pair. Ce sont
+# exactement les commandes que les services HA create_group, add_group_member,
+# list_group_members, set_group_member_role, rename_group et remove_group_member envoient.
+
+T18_GROUP = "t18groupe"
+T18_ROLES = ["observer", "moderator", "admin", "owner"]
+
+
+def _members_of(resp):
+    return [as_dict(m) for m in as_dict(resp.get("group")).get("members") or []]
+
+
+async def test_t18_group_management(results):
+    """T18 — le bot administre un groupe (commandes des services HA). Pair autonome requis."""
+    r = results["t18"]
+    fails, warns, oks = [], [], []
+    if PEER is None:
+        r.warn("pair autonome requis (--peer-url) : le test invite un second membre")
+        return
+    if PAIR.get("contact_id") is None:
+        r.warn("T12 n'a pas établi de contact avec le pair : rien à inviter")
+        return
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
+        # 1. création : /group <nom>
+        data, raw = await rpc(ws, f"/group {T18_GROUP}")
+        resp = resp_obj(data)
+        gid = as_dict(resp.get("groupInfo")).get("groupId")
+        if data is None or is_chat_error(data) or gid is None:
+            r.fail(f"/group {T18_GROUP} : "
+                   + (chat_error_message(data) if data and is_chat_error(data) else f"réponse {resp.get('type')!r}"))
+            return
+        capture("t18_group_created", raw)
+        oks.append(f"create : groupCreated (groupId {gid})")
+
+        # 2. invitation : /_add #gid contactId member ; le pair accepte
+        pstart, bstart = len(PEER.events), base_events_idx()
+        data, raw = await rpc(ws, f"/_add #{gid} {PAIR['contact_id']} member")
+        if data is None or is_chat_error(data):
+            r.fail(f"/_add : {chat_error_message(data) if data else 'pas de réponse'}")
+            return
+        capture("t18_add_response", raw)
+        inv = await PEER.wait_event({"receivedGroupInvitation"}, timeout=120, start=pstart)
+        if inv is None:
+            r.fail("le pair n'a pas reçu l'invitation envoyée par le bot")
+            return
+        pgid = as_dict(inv.get("groupInfo")).get("groupId")
+        try:
+            await PEER.cmd(f"/_join #{pgid}")
+        except PeerError as e:
+            r.fail(f"le pair n'a pas pu rejoindre : {e}")
+            return
+        joined, raw = await wait_for_event({"joinedGroupMember", "connectedToGroupMember"},
+                                           180, bstart, label="arrivée du pair (vue du bot, propriétaire)")
+        if joined is None:
+            r.fail("le bot n'a pas vu le pair rejoindre le groupe")
+            return
+        capture("t18_member_joined", raw)
+        oks.append("add : invitation acceptée par le pair, arrivée vue du bot")
+        await asyncio.sleep(GROUP_SETTLE)
+
+        # 3. liste des membres : /_members #gid
+        async def members():
+            d, rw = await rpc(ws, f"/_members #{gid}")
+            if d is None or is_chat_error(d):
+                return None, rw
+            return _members_of(resp_obj(d)), rw
+
+        mem, raw = await members()
+        if mem is None:
+            r.fail("/_members refusé ou sans réponse")
+            return
+        capture("t18_members", raw)
+        # le bot ne figure pas dans sa propre liste : le pair est le seul membre attendu
+        target = next((m for m in mem if m.get("memberContactId") == PAIR["contact_id"]),
+                      mem[0] if len(mem) == 1 else None)
+        keys = ("groupMemberId", "localDisplayName", "memberRole", "memberStatus")
+        if target is None:
+            r.fail(f"/_members : le pair n'y figure pas ({len(mem)} membre(s))")
+            return
+        missing = [k for k in keys if k not in target]
+        if missing:
+            fails.append(f"list_group_members : champs absents {missing}")
+        else:
+            oks.append(f"list : {len(mem)} membres, champs {', '.join(keys)} présents "
+                       f"(pair = {target['localDisplayName']!r}, rôle {target['memberRole']})")
+        gmid, pname = target.get("groupMemberId"), target.get("localDisplayName")
+        if sum(1 for m in mem if m.get("localDisplayName") == pname) == 1:
+            oks.append("list : le nom d'affichage identifie le membre de façon unique (recherche par nom)")
+        else:
+            warns.append(f"list : plusieurs membres nommés {pname!r}")
+
+        # 4. rôles : /_member role #gid gmid <rôle> ; le pair doit le voir (memberRoleUser)
+        for role in T18_ROLES:
+            pstart = len(PEER.events)
+            data, raw = await rpc(ws, f"/_member role #{gid} {gmid} {role}")
+            bucket = warns if role == "owner" else fails
+            if data is None or is_chat_error(data):
+                bucket.append(f"rôle {role} : {chat_error_message(data) if data else 'pas de réponse'}")
+                continue
+            capture(f"t18_role_{role}", raw)
+            mem2, _ = await members()
+            now = next((m.get("memberRole") for m in mem2 or [] if m.get("groupMemberId") == gmid), None)
+            if now != role:
+                bucket.append(f"rôle {role} : accepté mais /_members indique {now!r}")
+                continue
+            ev = await PEER.wait_event({"memberRoleUser"}, timeout=90, start=pstart,
+                                       predicate=lambda e, ro=role: e.get("toRole") == ro)
+            if ev is None:
+                warns.append(f"rôle {role} : /_members confirme, mais le pair n'a pas reçu memberRoleUser")
+            else:
+                capture("t18_peer_memberRoleUser", json.dumps({"resp": ev}))
+                oks.append(f"rôle {role} : réponse {resp_obj(data).get('type')}, /_members confirme, "
+                           f"le pair reçoit memberRoleUser")
+
+        # 5. renommage : /gp <nom> <nouveau nom>
+        bstart = len(EVENTS)
+        new_name = T18_GROUP + "2"
+        data, raw = await rpc(ws, f"/gp {T18_GROUP} {new_name}")
+        if data is None or is_chat_error(data):
+            fails.append(f"rename : {chat_error_message(data) if data else 'pas de réponse'}")
+        else:
+            capture("t18_rename", raw)
+            oks.append("rename : /gp accepté")
+
+        # 6. retrait : /_remove #gid gmid ; le pair reçoit deletedMemberUser
+        pstart = len(PEER.events)
+        data, raw = await rpc(ws, f"/_remove #{gid} {gmid}")
+        if data is None or is_chat_error(data):
+            warns.append(f"remove : {chat_error_message(data) if data else 'pas de réponse'}"
+                         " (le pair est owner à ce stade)")
+        else:
+            capture("t18_remove", raw)
+            ev = await PEER.wait_event({"deletedMemberUser"}, timeout=90, start=pstart)
+            (oks if ev else warns).append(
+                "remove : /_remove accepté" + (", le pair reçoit deletedMemberUser" if ev
+                                               else ", mais le pair n'a pas reçu deletedMemberUser"))
+        # 7. le bot quitte le groupe (nettoyage + commande leave_group)
+        data, _ = await rpc(ws, f"/_leave #{gid}")
+        if data is None or is_chat_error(data):
+            warns.append(f"leave : {chat_error_message(data) if data else 'pas de réponse'}")
+        else:
+            oks.append("leave : /_leave accepté")
+    finish(r, fails, warns, oks)
+
+
 TESTS = {
     "t01": "T01 Connexion WebSocket",
     "t02": "T02 Sonde protocole (enveloppe corrId)",
@@ -2340,6 +2488,7 @@ TESTS = {
     "t15": "T15 Réactions (réception humaine + envoi /_reaction)",
     "t16": "T16 Messages vocaux (envoi voice + réception/téléchargement)",
     "t17": "T17 Groupes (événements documentés, observation)",
+    "t18": "T18 Gestion de groupe par le bot (commandes des services HA)",
     "t08": "T08 Stabilité longue durée",
     "t09": "T09 Flux entrant (évalué en tout dernier, sur tout le run) + champs CLI pour HA",
     "t13": "T13 Replay mapping HA (frames CLI v7 réelles, local)",
@@ -2427,6 +2576,7 @@ async def main():
         "t15": test_t15_reactions,
         "t16": test_t16_voice,
         "t17": test_t17_groups,
+        "t18": test_t18_group_management,
         "t08": test_t08_stability_long_run,
         "t09": test_t09_eval_events,
         "t13": test_t13_replay,

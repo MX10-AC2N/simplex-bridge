@@ -133,6 +133,32 @@ class Mock:
                 msg_item(51, "directSnd", mc, DIRECT, f)]})
             for c in list(self.clients):
                 await c.send(json.dumps({"corrId": None, "resp": {"type": "sndFileCompleteXFTP"}}))
+        elif cmd.startswith("/group "):
+            await self.reply(ws, cid, {"type": "groupCreated", "groupInfo": {
+                "groupId": 80, "localDisplayName": cmd.split()[1]}})
+        elif cmd.startswith("/_add #80 "):
+            if getattr(self, "peer", None) is not None:
+                asyncio.create_task(self.peer.emit({"type": "receivedGroupInvitation",
+                                                    "groupInfo": {"groupId": 70}}))
+            await self.reply(ws, cid, {"type": "sentGroupInvitation"})
+        elif cmd == "/_members #80":
+            await self.reply(ws, cid, {"type": "groupMembers", "group": {"groupInfo": {"groupId": 80}, "members": [
+                {"groupMemberId": 4, "memberContactId": CID, "localDisplayName": "phone",
+                 "memberRole": getattr(self, "t18_role", "member"), "memberStatus": "connected"}]}})
+        elif cmd.startswith("/_member role #80 4 "):
+            self.t18_role = cmd.split()[-1]
+            if getattr(self, "peer", None) is not None:
+                asyncio.create_task(self.peer.emit({"type": "memberRoleUser", "toRole": self.t18_role,
+                                                    "fromRole": "member", "groupInfo": {"groupId": 70}}))
+            await self.reply(ws, cid, {"type": "memberRole"})
+        elif cmd.startswith("/gp t18groupe t18groupe2"):
+            await self.reply(ws, cid, {"type": "groupUpdated"})
+        elif cmd == "/_remove #80 4":
+            if getattr(self, "peer", None) is not None:
+                asyncio.create_task(self.peer.emit({"type": "deletedMemberUser", "groupInfo": {"groupId": 70}}))
+            await self.reply(ws, cid, {"type": "userDeletedMember"})
+        elif cmd == "/_leave #80":
+            await self.reply(ws, cid, {"type": "leftGroup"})
         elif cmd.startswith(f"/_join #{GID}"):
             await self.reply(ws, cid, {"type": "userAcceptedGroupSent"})
         elif cmd.startswith(f"/_send #{GID} json "):
@@ -183,6 +209,10 @@ class PeerMock:
                 elif cmd.startswith("/_join ") and self.owner is not None:
                     asyncio.create_task(self.owner.emit({"type": "joinedGroupMember", "member": {
                         "groupMemberId": 30 + self.idx, "localDisplayName": f"extra{self.idx}"}}))
+                elif cmd.startswith("/_join #70") and getattr(self, "bot", None) is not None:
+                    for c in list(self.bot.clients):
+                        await c.send(json.dumps({"corrId": None, "resp": {"type": "joinedGroupMember", "member": {
+                            "groupMemberId": 4, "localDisplayName": "phone"}}}))
                 elif cmd.startswith("/group "):
                     resp = {"type": "groupCreated", "groupInfo": {"groupId": 9, "localDisplayName": "famille"}}
                 elif cmd.startswith("/_add "):
@@ -207,6 +237,8 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None, extras=()
     os.chmod(inbox, 0o644)
     mock = Mock(inbox, reject_reaction)
     mock.peer = peer
+    if peer is not None:
+        peer.bot = mock
     summary = os.path.join(tmp, "summary.md")
     frames = os.path.join(tmp, "frames.json")
     async with websockets.serve(mock.handler, "127.0.0.1", 0) as server:
@@ -236,7 +268,7 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None, extras=()
                 srv.close()
     text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
     status = {}
-    for key in ("T15", "T16", "T17"):
+    for key in ("T15", "T16", "T17", "T18"):
         m = re.search(rf"\*\*{key} [^\n]*— (PASS|WARN|FAIL)", text)
         status[key] = m.group(1) if m else None
     return status, text, out.decode(errors="replace"), frames, mock
@@ -265,11 +297,17 @@ async def main():
 
     st, text, *_ = await run_case("sans-humain", extra_wait=0)
     check(st["T15"] == "WARN" and st["T17"] == "WARN", f"WARN sans étapes humaines ({st})")
+    check(st["T18"] == "WARN", f"T18 WARN sans pair autonome ({st['T18']})")
     check(st["T16"] in ("PASS", "WARN"), f"T16 envoi automatique sans FAIL ({st['T16']})")
     # Pair autonome : sans extra-wait, c'est lui qui joue les étapes humaines.
     peer = PeerMock()
     st, text, out, frames, mock = await run_case("pair", extra_wait=0, peer=peer)
     check(st["T15"] == "PASS" and st["T17"] == "PASS", f"avec le pair autonome : T15/T17 PASS ({st})\n{text}\n{out[-1500:]}")
+    check(st["T18"] == "PASS", f"T18 PASS avec le pair autonome ({st['T18']})\n{text}\n{out[-2500:]}")
+    for expected in ("/group t18groupe", "/_add #80 7 member", "/_members #80", "/_member role #80 4 observer",
+                     "/_member role #80 4 owner", "/gp t18groupe t18groupe2", "/_remove #80 4", "/_leave #80"):
+        check(any(c.startswith(expected) for c in mock.seen), f"bot (T18) : {expected}")
+    check(any(c == "/_join #70" for c in peer.seen), "pair : accepte l'invitation du bot (/_join #70)")
     seen = peer.seen
     check(any(c.startswith(f"/_reaction @{CID} 7 on ") for c in seen), "pair : réaction sur le ping (itemId côté pair)")
     check(any(c.startswith(f"/_send @{CID} json ") and '"type":"voice"' in c for c in seen), "pair : vocal envoyé")

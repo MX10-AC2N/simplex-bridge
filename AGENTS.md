@@ -1,7 +1,7 @@
 # AGENTS.md — Roadmap & Specifications for `simplex-bridge` & `SimpleX-Chat_HA`
 
 > **Purpose**: Actionable engineering instructions for AI coding agents (Claude Code, Codex, Cursor, Copilot, etc.) working across `MX10-AC2N/simplex-bridge` and `MX10-AC2N/SimpleX-Chat_HA`.
-> **Certified validation baseline**: `12 PASS / 1 WARN / 0 FAIL` on CLI 7.1.4.0 (immutable, see `simplex-bridge/docs/validation-baseline.md`). CLI 7.1.5 / `T01`–`T17`: `17 PASS / 0 WARN / 0 FAIL` on a single run (see `docs/validation-baseline-7.1.5.md`; stability over several runs still to confirm).
+> **Certified validation baseline**: `12 PASS / 1 WARN / 0 FAIL` on CLI 7.1.4.0 (immutable, see `simplex-bridge/docs/validation-baseline.md`). CLI 7.1.5 / `T01`–`T17`: `17 PASS / 0 WARN / 0 FAIL` on 3 green runs (reference: actions/runs/48508188135, see `docs/validation-baseline-7.1.5.md`).
 > **Baseline**: Audited against `simplex-bridge` (v1.6.1 / SimpleX CLI 7.1.5) and `SimpleX-Chat_HA` (HA 2025.8+).
 
 ---

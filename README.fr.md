@@ -423,7 +423,9 @@ du 2026-11-23, SimpleX CLI 7.1.4.0 / simplexmq 7.1.0.18, `websockets` 17.4.
 Run immuable de référence :
 https://github.com/MX10-AC2N/simplex-bridge/actions/runs/45246557568
 
-CLI 7.1.5 (T01–T17) : **[17 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** sur un seul run (2026-12-10, pairs autonomes) ; stabilité sur plusieurs runs à confirmer.
+CLI 7.1.5 (T01–T17) : **[17 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** (2026-12-10, pairs autonomes), 3 runs verts.
+
+Run de référence : https://github.com/MX10-AC2N/simplex-bridge/actions/runs/48508188135
 
 Le badge reflète le **dernier** run (il passe rouge si une évolution future
 casse le contrat) ; la baseline figée vit dans

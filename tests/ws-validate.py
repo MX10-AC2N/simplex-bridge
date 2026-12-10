@@ -366,16 +366,32 @@ def publish_invite_link(link):
             pass
 
 
+LISTENER_STATS = {"frames": 0, "bad_json": 0, "connections": 0, "last_error": None, "rcv_text_frames": 0}
+
+
 async def listener_loop():
     """Connexion d'écoute dédiée : capture tous les événements entrants
-    pendant toute la durée de la suite."""
-    try:
-        async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout) as ws:
-            while True:
-                raw = await ws.recv()
-                EVENTS.append(raw)
-    except (asyncio.CancelledError, Exception):
-        return
+    pendant toute la durée de la suite. Se reconnecte si elle tombe (la cause est
+    conservée dans LISTENER_STATS : une écoute morte en silence masquerait des messages)."""
+    while True:
+        try:
+            async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+                LISTENER_STATS["connections"] += 1
+                while True:
+                    raw = await ws.recv()
+                    LISTENER_STATS["frames"] += 1
+                    if "rcvMsgContent" in raw and '"text"' in raw:
+                        LISTENER_STATS["rcv_text_frames"] += 1
+                    try:
+                        json.loads(raw)
+                    except (ValueError, TypeError):
+                        LISTENER_STATS["bad_json"] += 1
+                    EVENTS.append(raw)
+        except asyncio.CancelledError:
+            return
+        except Exception as e:  # noqa: BLE001
+            LISTENER_STATS["last_error"] = f"{type(e).__name__}: {e}"
+            await asyncio.sleep(1)
 
 
 def start_listener():
@@ -903,6 +919,7 @@ async def diag_t12_chats(ws):
     """Diagnostic : ce que contiennent réellement les bases du bot et du pair pour ce contact
     (distingue « texte jamais livré » de « livré mais événement non vu »)."""
     try:
+        print(f"   (diag) écoute du test : {json.dumps(LISTENER_STATS)} ; frames dans EVENTS : {len(EVENTS)}", flush=True)
         # côté bot : on parcourt les fils 1..8 (le contactId choisi par le test peut ne pas être
         # celui du pair) et on affiche le type brut de la réponse quand aucun item n'est lisible
         for cid in range(1, 9):

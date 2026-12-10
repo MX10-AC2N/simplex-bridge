@@ -907,14 +907,14 @@ async def diag_t12_chats(ws):
         # celui du pair) et on affiche le type brut de la réponse quand aucun item n'est lisible
         for cid in range(1, 9):
             ok, data = await rpc(ws, f"/_get chat @{cid} count=15")
-            robj = resp_obj(data) if ok else {}
+            robj = resp_obj(ok) if ok else {}  # rpc → (objet décodé, texte brut)
             lines = summarize_chat_items(robj)
             ci = as_dict(as_dict(as_dict(robj.get("chat")).get("chatInfo")).get("contact"))
             who = ci.get("localDisplayName")
             if lines:
                 print(f"   (diag) base du BOT, fil @{cid} ({who}) : " + " | ".join(lines), flush=True)
             else:
-                print(f"   (diag) base du BOT, fil @{cid} : aucun item lisible — réponse {robj.get('type') or data!r:.120}"
+                print(f"   (diag) base du BOT, fil @{cid} : aucun item lisible — réponse {robj.get('type') or str(data)[:120]}"
                       + (f" {json.dumps(robj.get('chatError'))[:160]}" if robj.get("chatError") else ""), flush=True)
         if PEER is not None and PEER.bot_cid is not None:
             resp = await PEER.cmd(f"/_get chat @{PEER.bot_cid} count=15")

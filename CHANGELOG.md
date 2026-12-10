@@ -6,6 +6,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 ## [Unreleased]
 
 ### Added
+- `docs/validation-baseline-7.1.5.md` : baseline CLI 7.1.5 (T01–T17, 17 PASS / 0 WARN / 0 FAIL, run unique du 2026-12-10, pair autonome).
 - `ws-validate.py` T17 : la boucle d'attente vide aussi les connexions de commande (run du 2026-12-10 : T12 passe grâce à ce vidage, mais T17 ne l'appliquait pas ; `memberRole` et `deletedMember` étaient pourtant reçus, en retard).
 - `ws-validate.py` : les trames d'événements arrivées sur les connexions de commande (jusque-là jetées par `recv_matching` ou laissées en attente) sont désormais recueillies sans doublon (`add_event`, `drain_ws`) — hypothèse du run du 2026-12-10 : le CLI ne diffuse un événement qu'à une seule connexion, d'où les textes du pair « perdus ». Les compteurs `by_source` du diagnostic le confirmeront.
 - `ws-validate.py` : l'écoute d'événements se reconnecte désormais (sans keepalive) et expose ses compteurs (`LISTENER_STATS`) — le run du 2026-12-10 montre que le démon reçoit les textes du pair (`rcvNew` dans sa base) alors que le test ne les voit pas en événement.

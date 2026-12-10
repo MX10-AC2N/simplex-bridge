@@ -114,6 +114,8 @@ class Result:
 # ---------------------------------------------------------------- état global
 
 PROBE = {"mode": None, "cmd": None, "last_invite": None, "contacts": []}
+DRAIN_WS = []        # connexions de commande à vider (voir drain_ws)
+EVENT_SEEN = set()   # trames déjà dans EVENTS (la même trame peut arriver sur 2 connexions)
 EVENTS = []          # frames reçus sur la connexion d'écoute dédiée (toute la suite)
 LISTENER_TASK = None
 INVITE_PUBLISHED = False
@@ -175,6 +177,8 @@ async def recv_matching(ws, corr_id, timeout=10.0):
             continue  # pas du JSON (événement texte brut ?) — on continue d'écouter
         if isinstance(data, dict) and data.get("corrId") == corr_id:
             return data, raw
+        if isinstance(data, dict) and data.get("corrId") is None:
+            add_event(raw, "rpc")
 
 
 async def send_probe(ws, corr_id, envelope_mode, cmd):
@@ -196,6 +200,28 @@ async def rpc(ws, cmd, timeout=None):
     cid = new_corr_id()
     await send_probe(ws, cid, PROBE["mode"], cmd)
     return await recv_matching(ws, cid, timeout=timeout or ARGS.timeout)
+
+
+def add_event(raw, source):
+    """Ajoute une trame d'événement à EVENTS (sans doublon exact) ; compte par source."""
+    LISTENER_STATS["by_source"][source] = LISTENER_STATS["by_source"].get(source, 0) + 1
+    if raw in EVENT_SEEN:
+        return
+    EVENT_SEEN.add(raw)
+    EVENTS.append(raw)
+    if "rcvMsgContent" in raw and '"text"' in raw:
+        LISTENER_STATS["rcv_text_frames"] += 1
+
+
+async def drain_ws(ws):
+    """Vide sans bloquer les trames en attente sur une connexion de commande : le CLI ne les
+    diffuse peut-être qu'à UNE connexion, et celles qu'une connexion inactive garde seraient perdues."""
+    for _ in range(200):
+        try:
+            raw = await asyncio.wait_for(ws.recv(), timeout=0.02)
+        except Exception:  # noqa: BLE001 — timeout = plus rien en attente
+            return
+        add_event(raw, "drain")
 
 
 def resp_obj(data):
@@ -366,7 +392,7 @@ def publish_invite_link(link):
             pass
 
 
-LISTENER_STATS = {"frames": 0, "bad_json": 0, "connections": 0, "last_error": None, "rcv_text_frames": 0}
+LISTENER_STATS = {"by_source": {}, "frames": 0, "bad_json": 0, "connections": 0, "last_error": None, "rcv_text_frames": 0}
 
 
 async def listener_loop():
@@ -380,13 +406,11 @@ async def listener_loop():
                 while True:
                     raw = await ws.recv()
                     LISTENER_STATS["frames"] += 1
-                    if "rcvMsgContent" in raw and '"text"' in raw:
-                        LISTENER_STATS["rcv_text_frames"] += 1
                     try:
                         json.loads(raw)
                     except (ValueError, TypeError):
                         LISTENER_STATS["bad_json"] += 1
-                    EVENTS.append(raw)
+                    add_event(raw, "listener")
         except asyncio.CancelledError:
             return
         except Exception as e:  # noqa: BLE001
@@ -749,6 +773,7 @@ async def test_t12_pairing_and_send(results):
     NB : si vous répondez un peu tard, pas de panique — la détection continue
     pendant T08 et T09 évalue la totalité des événements en fin de run."""
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
         recipient = None
         notes = []
 
@@ -860,6 +885,7 @@ async def test_t12_pairing_and_send(results):
         got_reply = False
         last_mark = None
         while time.monotonic() < deadline:
+            await drain_ws(ws)
             new_items = poll_user_replies(seen_keys)
             for i in new_items:
                 received_notes.append((i["item_id"], i["contact"], i["kind"], i["text_preview"]))
@@ -999,6 +1025,7 @@ async def test_t08_stability_long_run(results):
     qui étaient invisibles dans les versions précédentes."""
     duration = max(30, ARGS.duration)
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
         start = time.monotonic()
         total, misses = 0, 0
         seen_keys = set()
@@ -1365,6 +1392,8 @@ async def wait_for_event(types, window, start, predicate=None, label=None):
     idx = start
     last_mark = None
     while True:
+        for _w in list(DRAIN_WS):
+            await drain_ws(_w)
         while idx < len(EVENTS):
             raw = EVENTS[idx]
             idx += 1
@@ -1517,6 +1546,7 @@ async def test_t15_reactions(results):
         return
 
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
         for on in (True, False):
             data, raw = await rpc(ws, reaction_cmd(PAIR["contact_id"], target_id, reaction, on),
                                   timeout=ARGS.timeout * 2)
@@ -1695,6 +1725,7 @@ async def test_t16_voice(results):
                      f"(le CLI l'accepte quand même)")
 
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
         start = len(EVENTS)
         level, text = await send_voice_and_check(ws, ref, daemon_path, duration, "main")
         {"ok": oks, "warn": warns, "fail": fails}[level].append(f"A : {text}")
@@ -1866,6 +1897,7 @@ async def test_t17_groups(results):
         steps = []
 
     async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
         # Fenêtre UNIQUE, étapes dans n'importe quel ordre : l'ordre imposé par fenêtres
         # successives faisait rater les événements d'un testeur humain (run du 2026-12-07).
         pending = list(steps)

@@ -6,6 +6,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 ## [Unreleased]
 
 ### Added
+- `ws-validate.py` : les trames d'événements arrivées sur les connexions de commande (jusque-là jetées par `recv_matching` ou laissées en attente) sont désormais recueillies sans doublon (`add_event`, `drain_ws`) — hypothèse du run du 2026-12-10 : le CLI ne diffuse un événement qu'à une seule connexion, d'où les textes du pair « perdus ». Les compteurs `by_source` du diagnostic le confirmeront.
 - `ws-validate.py` : l'écoute d'événements se reconnecte désormais (sans keepalive) et expose ses compteurs (`LISTENER_STATS`) — le run du 2026-12-10 montre que le démon reçoit les textes du pair (`rcvNew` dans sa base) alors que le test ne les voit pas en événement.
 - `ws-validate.py` T12 : diagnostic `(diag)` — contenu réel (direction, type, statut, texte) des fils du bot et du pair après la fenêtre, pour distinguer « texte du pair jamais livré » de « livré mais événement non vu » (run du 2026-12-09 : pong/messages de groupe/rôle du pair absents côté bot).
 

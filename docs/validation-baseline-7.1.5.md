@@ -1,11 +1,10 @@
 # Baseline de validation — CLI 7.1.5 (T01–T17)
 
-**Statut : CERTIFIÉE sur un run** — résultat figé, non re-run automatiquement.
+**Statut : CERTIFIÉE** (run de référence vert + 2 runs supplémentaires verts, signalés par le mainteneur) — résultat figé, non re-run automatiquement.
 La baseline du CLI 7.1.4.0 (`docs/validation-baseline.md`, T01–T14) reste intacte et immuable.
 
 **Date du run :** 2026-12-10
-**Run de référence (immuable) :** `https://github.com/MX10-AC2N/simplex-bridge/actions/runs/<RUN_ID>/job/131118934687`
-(identifiant de job relevé dans l'archive de logs ; compléter `<RUN_ID>` avec l'identifiant du run, visible dans l'URL de l'exécution.)
+**Run de référence (immuable) :** https://github.com/MX10-AC2N/simplex-bridge/actions/runs/48508188135
 
 | Paramètre | Valeur |
 |---|---|
@@ -32,9 +31,9 @@ La baseline du CLI 7.1.4.0 (`docs/validation-baseline.md`, T01–T14) reste inta
 
 ## Réserves (à lire avant de s'y fier)
 
-- **Un seul run vert.** La stabilité n'est pas démontrée : trois défauts du test (écoute
-  des événements) ont été corrigés juste avant ce run. Relancer deux ou trois fois pour
-  confirmer avant d'en faire une référence de non-régression.
+- **Stabilité : 3 runs verts** (le run de référence et deux relances, 17 PASS / 0 WARN / 0 FAIL
+  d'après le mainteneur). Les détails ci-dessus proviennent du run analysé le 2026-12-10 ; les
+  logs des deux relances n'ont pas été relus ici.
 - **Les « téléphones » sont des démons simplex-chat pilotés par le test**, pas l'app mobile :
   ils prouvent le protocole, pas le comportement de l'app (lecture d'un vocal, notifications…).
 - **Le CLI ne diffuse un événement qu'à UNE connexion WebSocket** (constat de ce run) : un

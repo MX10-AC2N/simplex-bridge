@@ -6,6 +6,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 ## [Unreleased]
 
 ### Added
+- `ws-validate.py` T19 : mentions de membres dans un groupe, dans les deux sens (bot→pair : `mentions` + `@nom`, refus `invalidMention` d'un membre inconnu ; pair→bot : `meta.userMention`, nom du bot avec espace écrit `@'nom'`). Syntaxe vérifiée hors-ligne sur le binaire 7.1.5 ; premier run réel à venir. Pair autonome requis (sinon WARN).
 - `ws-validate.py` T18 : le BOT crée un groupe (`/group`), invite le pair autonome (`/_add`), liste les membres (`/_members`), change son rôle (observer, moderator, admin, owner via `/_member role`, vu côté pair en `memberRoleUser`), renomme (`/gp`), retire (`/_remove`) puis quitte (`/_leave`) — les commandes des services HA de gestion de groupe. Pair autonome requis (sinon WARN). Non vérifié en réel tant qu'un run n'a pas tourné ; le test avec démon simulé le couvre.
 - `docs/validation-baseline-7.1.5.md` : baseline CLI 7.1.5 (T01–T17, 17 PASS / 0 WARN / 0 FAIL, 3 runs verts, référence actions/runs/48508188135, pairs autonomes).
 - `ws-validate.py` T17 : la boucle d'attente vide aussi les connexions de commande (run du 2026-12-10 : T12 passe grâce à ce vidage, mais T17 ne l'appliquait pas ; `memberRole` et `deletedMember` étaient pourtant reçus, en retard).

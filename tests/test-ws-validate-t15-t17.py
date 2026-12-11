@@ -70,6 +70,17 @@ def timeline(inbox_file):
     ]
 
 
+def mention_item(text, mentions, user_mention):
+    """Item de groupe avec mentions, au format observé sur le CLI 7.1.5."""
+    return {"chatInfo": {"type": "group", "groupInfo": {"groupId": 81}}, "chatItem": {
+        "chatDir": {"type": "groupRcv" if user_mention else "groupSnd"},
+        "meta": {"itemId": 90, "itemText": text, "userMention": user_mention},
+        "content": {"type": "rcvMsgContent" if user_mention else "sndMsgContent",
+                    "msgContent": {"type": "text", "text": text}},
+        "mentions": {n: {"memberRef": {"groupMemberId": i, "displayName": n}} for n, i in mentions.items()},
+        "formattedText": [{"format": {"type": "mention", "memberName": n}, "text": "@" + n} for n in mentions]}}
+
+
 class Mock:
     def __init__(self, inbox_file, reject_reaction=False):
         self.clients = set()
@@ -133,6 +144,32 @@ class Mock:
                 msg_item(51, "directSnd", mc, DIRECT, f)]})
             for c in list(self.clients):
                 await c.send(json.dumps({"corrId": None, "resp": {"type": "sndFileCompleteXFTP"}}))
+        elif cmd.startswith("/group t19groupe"):
+            await self.reply(ws, cid, {"type": "groupCreated", "groupInfo": {
+                "groupId": 81, "localDisplayName": "t19groupe"}})
+        elif cmd.startswith("/_add #81 "):
+            if getattr(self, "peer", None) is not None:
+                asyncio.create_task(self.peer.emit({"type": "receivedGroupInvitation",
+                                                    "groupInfo": {"groupId": 71}}))
+            await self.reply(ws, cid, {"type": "sentGroupInvitation"})
+        elif cmd == "/_members #81":
+            await self.reply(ws, cid, {"type": "groupMembers", "group": {"members": [
+                {"groupMemberId": 4, "memberContactId": CID, "localDisplayName": "phone",
+                 "memberRole": "member", "memberStatus": "connected"}]}})
+        elif cmd.startswith("/_leave #81"):
+            await self.reply(ws, cid, {"type": "leftGroup"})
+        elif cmd.startswith("/_send #81 json "):
+            composed = json.loads(cmd.split(" json ", 1)[1])[0]
+            ments = composed["mentions"]
+            if any(i != 4 for i in ments.values()):
+                await self.reply(ws, cid, {"type": "chatCmdError", "chatError": {
+                    "type": "errorStore", "storeError": {"type": "invalidMention"}}})
+            else:
+                item = mention_item(composed["msgContent"]["text"], ments, False)
+                await self.reply(ws, cid, {"type": "newChatItems", "chatItems": [item]})
+                if getattr(self, "peer", None) is not None and ments:
+                    asyncio.create_task(self.peer.emit({"type": "newChatItems", "chatItems": [
+                        mention_item(composed["msgContent"]["text"], ments, True)]}))
         elif cmd.startswith("/group "):
             await self.reply(ws, cid, {"type": "groupCreated", "groupInfo": {
                 "groupId": 80, "localDisplayName": cmd.split()[1]}})
@@ -209,10 +246,18 @@ class PeerMock:
                 elif cmd.startswith("/_join ") and self.owner is not None:
                     asyncio.create_task(self.owner.emit({"type": "joinedGroupMember", "member": {
                         "groupMemberId": 30 + self.idx, "localDisplayName": f"extra{self.idx}"}}))
-                elif cmd.startswith("/_join #70") and getattr(self, "bot", None) is not None:
+                elif cmd == "/_members #71":
+                    resp = {"type": "groupMembers", "group": {"members": [
+                        {"groupMemberId": 1, "localDisplayName": "SimpleX Bridge", "memberRole": "owner"}]}}
+                elif cmd.startswith("/_send #71 json ") and getattr(self, "bot", None) is not None:
+                    composed = json.loads(cmd.split(" json ", 1)[1])[0]
                     for c in list(self.bot.clients):
-                        await c.send(json.dumps({"corrId": None, "resp": {"type": "joinedGroupMember", "member": {
-                            "groupMemberId": 4, "localDisplayName": "phone"}}}))
+                        await c.send(json.dumps({"corrId": None, "resp": {"type": "newChatItems", "chatItems": [
+                            mention_item(composed["msgContent"]["text"], composed["mentions"], True)]}}))
+                elif cmd.startswith("/_join #7") and getattr(self, "bot", None) is not None:
+                    for c in list(self.bot.clients):
+                        await c.send(json.dumps({"corrId": None, "resp": {"type": "joinedGroupMember", "groupInfo": {"groupId": int(cmd.split("#")[1])},
+                            "member": {"groupMemberId": 4, "localDisplayName": "phone"}}}))
                 elif cmd.startswith("/group "):
                     resp = {"type": "groupCreated", "groupInfo": {"groupId": 9, "localDisplayName": "famille"}}
                 elif cmd.startswith("/_add "):
@@ -261,14 +306,14 @@ async def run_case(name, extra_wait, reject_reaction=False, peer=None, extras=()
             "--skip", "t07,t08,t09,t13,t14,t11,t06",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             env={**os.environ, "WS_VALIDATE_SETTLE": "0.2", "WS_VALIDATE_PONG": "0.2"})
-        out, _ = await asyncio.wait_for(proc.communicate(), 120)
+        out, _ = await asyncio.wait_for(proc.communicate(), 420)
         if peer_server is not None:
             peer_server.close()
             for srv in extra_servers:
                 srv.close()
     text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
     status = {}
-    for key in ("T15", "T16", "T17", "T18"):
+    for key in ("T15", "T16", "T17", "T18", "T19"):
         m = re.search(rf"\*\*{key} [^\n]*— (PASS|WARN|FAIL)", text)
         status[key] = m.group(1) if m else None
     return status, text, out.decode(errors="replace"), frames, mock
@@ -308,6 +353,9 @@ async def main():
                      "/_member role #80 4 owner", "/gp t18groupe t18groupe2", "/_remove #80 4", "/_leave #80"):
         check(any(c.startswith(expected) for c in mock.seen), f"bot (T18) : {expected}")
     check(any(c == "/_join #70" for c in peer.seen), "pair : accepte l'invitation du bot (/_join #70)")
+    check(st["T19"] == "PASS", f"T19 PASS avec le pair autonome ({st['T19']})\n{text}\n{out[-2500:]}")
+    check(any(c.startswith("/_send #81 json ") and "@phone" in c and '"mentions":{"phone":4}' in c for c in mock.seen), "bot (T19) : message avec mention du pair")
+    check(any(c.startswith("/_send #71 json ") and "@'SimpleX Bridge'" in c for c in peer.seen), "pair (T19) : cite le bot (nom avec espace entre quotes)")
     seen = peer.seen
     check(any(c.startswith(f"/_reaction @{CID} 7 on ") for c in seen), "pair : réaction sur le ping (itemId côté pair)")
     check(any(c.startswith(f"/_send @{CID} json ") and '"type":"voice"' in c for c in seen), "pair : vocal envoyé")

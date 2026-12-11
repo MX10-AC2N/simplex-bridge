@@ -2474,6 +2474,133 @@ async def test_t18_group_management(results):
     finish(r, fails, warns, oks)
 
 
+# ================================================================ T19 : mentions de membres
+# Syntaxe (CLI 7.1.5, vérifiée hors-ligne puis ici) : le texte contient `@nom` (ou
+# `@'nom avec espaces'`) et ComposedMessage.mentions associe ce nom au groupMemberId.
+# Un membre inconnu est refusé (errorStore invalidMention). Le destinataire voit
+# `chatItem.mentions` et `meta.userMention == true` quand c'est lui qui est cité.
+
+T19_GROUP = "t19groupe"
+
+
+def mention_token(name):
+    return f"@'{name}'" if re.search(r"\s", name) else f"@{name}"
+
+
+def mention_cmd(chat_ref, text, mentions):
+    composed = [{"msgContent": {"type": "text", "text": text}, "mentions": mentions}]
+    return f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'), ensure_ascii=False)}"
+
+
+def mention_items(resp):
+    """Items (chatItem) d'un newChatItems qui portent au moins une mention."""
+    out = []
+    for entry in resp.get("chatItems") or []:
+        _, ci = chat_item_of(entry)
+        if as_dict(ci.get("mentions")):
+            out.append(ci)
+    return out
+
+
+async def setup_peer_group(ws, name):
+    """Le bot crée le groupe `name`, invite le pair (contact de T12) qui rejoint.
+    Retourne (groupId bot, groupId pair, groupMemberId du pair, nom du pair)."""
+    data, _ = await rpc(ws, f"/group {name}")
+    gid = as_dict(resp_obj(data).get("groupInfo")).get("groupId")
+    if data is None or is_chat_error(data) or gid is None:
+        raise PeerError(f"/group {name} refusé")
+    pstart, bstart = len(PEER.events), len(EVENTS)
+    data, _ = await rpc(ws, f"/_add #{gid} {PAIR['contact_id']} member")
+    if data is None or is_chat_error(data):
+        raise PeerError("/_add refusé")
+    inv = await PEER.wait_event({"receivedGroupInvitation"}, timeout=120, start=pstart)
+    if inv is None:
+        raise PeerError("le pair n'a pas reçu l'invitation")
+    pgid = as_dict(inv.get("groupInfo")).get("groupId")
+    await PEER.cmd(f"/_join #{pgid}")
+    joined, _ = await wait_for_event({"joinedGroupMember", "connectedToGroupMember"}, 180, bstart,
+                                     label="arrivée du pair dans le groupe de T19")
+    if joined is None:
+        raise PeerError("le bot n'a pas vu le pair rejoindre")
+    await asyncio.sleep(GROUP_SETTLE)
+    data, _ = await rpc(ws, f"/_members #{gid}")
+    mem = _members_of(resp_obj(data)) if data and not is_chat_error(data) else []
+    target = next((m for m in mem if m.get("memberContactId") == PAIR["contact_id"]),
+                  mem[0] if len(mem) == 1 else None)
+    if not target:
+        raise PeerError("le pair est absent de /_members")
+    return gid, pgid, target["groupMemberId"], target["localDisplayName"]
+
+
+async def test_t19_mentions(results):
+    """T19 — mentions de membres dans un message de groupe, dans les deux sens."""
+    r = results["t19"]
+    fails, warns, oks = [], [], []
+    if PEER is None or PAIR.get("contact_id") is None:
+        r.warn("pair autonome et contact de T12 requis")
+        return
+    async with websockets.connect(ARGS.url, open_timeout=ARGS.timeout, ping_interval=None) as ws:
+        DRAIN_WS.append(ws)
+        try:
+            gid, pgid, gmid, pname = await setup_peer_group(ws, T19_GROUP)
+        except PeerError as e:
+            r.fail(f"préparation du groupe : {e}")
+            return
+        # 1. bot -> pair : mention du pair
+        pstart = len(PEER.events)
+        text = f"{mention_token(pname)} bonjour depuis le bot"
+        data, raw = await rpc(ws, mention_cmd(f"#{gid}", text, {pname: gmid}))
+        items = mention_items(resp_obj(data)) if data and not is_chat_error(data) else []
+        if data is None or is_chat_error(data):
+            fails.append(f"envoi avec mention refusé : {chat_error_message(data) if data else 'pas de réponse'}")
+        elif not items or gmid != as_dict(as_dict(items[0]["mentions"].get(pname)).get("memberRef")).get("groupMemberId"):
+            fails.append("envoi accepté mais la mention n'apparaît pas (ou pas avec le bon groupMemberId) dans l'item")
+        else:
+            capture("t19_send_mention", raw)
+            fmt = [as_dict(f.get("format")).get("type") for f in items[0].get("formattedText") or []]
+            oks.append(f"bot→pair : mention de {pname!r} (groupMemberId {gmid}) acceptée ; formattedText contient {fmt}")
+            ev = await PEER.wait_event({"newChatItems"}, timeout=90, start=pstart,
+                                       predicate=lambda e: bool(mention_items(e)))
+            if ev is None:
+                warns.append("bot→pair : le pair n'a pas reçu le message avec mention")
+            else:
+                ci = mention_items(ev)[0]
+                capture("t19_peer_receives_mention", json.dumps({"resp": ev}))
+                flag = as_dict(ci.get("meta")).get("userMention")
+                (oks if flag is True else warns).append(
+                    f"bot→pair : le pair reçoit mentions={list(ci['mentions'])}, meta.userMention={flag}")
+        # 2. membre inconnu : refusé
+        data, _ = await rpc(ws, mention_cmd(f"#{gid}", "@fantome salut", {"fantome": 99999}))
+        if data is not None and is_chat_error(data) and "invalidMention" in json.dumps(data):
+            oks.append("mention d'un membre inconnu : refusée (invalidMention)")
+        else:
+            warns.append("mention d'un membre inconnu : pas refusée avec invalidMention")
+        # 3. pair -> bot : le pair cite le bot ; le bot doit voir userMention
+        try:
+            resp = await PEER.cmd(f"/_members #{pgid}")
+            host = next((m for m in _members_of(resp) if m.get("memberRole") == "owner"), None)
+            if host is None:
+                raise PeerError("le bot (owner) est absent des membres vus par le pair")
+            bname, bid = host["localDisplayName"], host["groupMemberId"]
+            bstart = len(EVENTS)
+            await PEER.cmd(mention_cmd(f"#{pgid}", f"{mention_token(bname)} bonjour depuis le pair", {bname: bid}))
+            got, raw = await wait_for_event(
+                {"newChatItems"}, 90, bstart,
+                predicate=lambda e: any(as_dict(chat_item_of(x)[1].get("meta")).get("userMention") is True
+                                        for x in e.get("chatItems") or []),
+                label="message du pair citant le bot")
+            if got is None:
+                fails.append("pair→bot : le bot n'a pas vu de message avec meta.userMention == true")
+            else:
+                capture("t19_bot_receives_mention", raw)
+                ci = chat_item_of((got.get("chatItems") or [None])[0])[1]
+                oks.append(f"pair→bot : le bot reçoit userMention=true, mentions={list(as_dict(ci.get('mentions')))}")
+        except PeerError as e:
+            warns.append(f"pair→bot : {e}")
+        await rpc(ws, f"/_leave #{gid}")
+    finish(r, fails, warns, oks)
+
+
 TESTS = {
     "t01": "T01 Connexion WebSocket",
     "t02": "T02 Sonde protocole (enveloppe corrId)",
@@ -2490,6 +2617,7 @@ TESTS = {
     "t16": "T16 Messages vocaux (envoi voice + réception/téléchargement)",
     "t17": "T17 Groupes (événements documentés, observation)",
     "t18": "T18 Gestion de groupe par le bot (commandes des services HA)",
+    "t19": "T19 Mentions de membres dans un groupe (deux sens)",
     "t08": "T08 Stabilité longue durée",
     "t09": "T09 Flux entrant (évalué en tout dernier, sur tout le run) + champs CLI pour HA",
     "t13": "T13 Replay mapping HA (frames CLI v7 réelles, local)",
@@ -2578,6 +2706,7 @@ async def main():
         "t16": test_t16_voice,
         "t17": test_t17_groups,
         "t18": test_t18_group_management,
+        "t19": test_t19_mentions,
         "t08": test_t08_stability_long_run,
         "t09": test_t09_eval_events,
         "t13": test_t13_replay,

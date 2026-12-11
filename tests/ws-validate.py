@@ -2433,14 +2433,15 @@ async def test_t18_group_management(results):
             if now != role:
                 bucket.append(f"rôle {role} : accepté mais /_members indique {now!r}")
                 continue
-            ev = await PEER.wait_event({"memberRoleUser"}, timeout=90, start=pstart,
+            # constat réel (CLI 7.1.5) : le membre promu reçoit `memberRole` (pas memberRoleUser)
+            ev = await PEER.wait_event({"memberRole", "memberRoleUser"}, timeout=90, start=pstart,
                                        predicate=lambda e, ro=role: e.get("toRole") == ro)
             if ev is None:
-                warns.append(f"rôle {role} : /_members confirme, mais le pair n'a pas reçu memberRoleUser")
+                warns.append(f"rôle {role} : /_members confirme, mais le pair n'a reçu ni memberRole ni memberRoleUser")
             else:
-                capture("t18_peer_memberRoleUser", json.dumps({"resp": ev}))
+                capture("t18_peer_" + ev.get("type", "memberRole"), json.dumps({"resp": ev}))
                 oks.append(f"rôle {role} : réponse {resp_obj(data).get('type')}, /_members confirme, "
-                           f"le pair reçoit memberRoleUser")
+                           f"le pair reçoit {ev.get('type')} (toRole {ev.get('toRole')})")
 
         # 5. renommage : /gp <nom> <nouveau nom>
         bstart = len(EVENTS)

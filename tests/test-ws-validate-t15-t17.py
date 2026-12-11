@@ -148,9 +148,9 @@ class Mock:
         elif cmd.startswith("/_member role #80 4 "):
             self.t18_role = cmd.split()[-1]
             if getattr(self, "peer", None) is not None:
-                asyncio.create_task(self.peer.emit({"type": "memberRoleUser", "toRole": self.t18_role,
+                asyncio.create_task(self.peer.emit({"type": "memberRole", "toRole": self.t18_role,
                                                     "fromRole": "member", "groupInfo": {"groupId": 70}}))
-            await self.reply(ws, cid, {"type": "memberRole"})
+            await self.reply(ws, cid, {"type": "membersRoleUser", "toRole": self.t18_role})
         elif cmd.startswith("/gp t18groupe t18groupe2"):
             await self.reply(ws, cid, {"type": "groupUpdated"})
         elif cmd == "/_remove #80 4":

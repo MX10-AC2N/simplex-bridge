@@ -25,6 +25,7 @@ La baseline du CLI 7.1.4.0 (`docs/validation-baseline.md`, T01–T14) reste inta
 | T15 | Réaction reçue (👍) ; `/_reaction` on et off acceptés | ✅ |
 | T16 | Vocal envoyé (`.m4a`, `.ogg`, `.mp3`) et reçu ; `/fr` explicite ; fichier en mode 644 | ✅ |
 | T17 | Invitation, jointure (`/_join`), message de groupe, `memberRole`, `groupUpdated`, `joinedGroupMemberConnecting`, `leftMember`, `deletedMember` | ✅ |
+| T18 | Gestion de groupe par le bot : `/group`, `/_add`, `/_members` (champs et recherche par nom), `/_member role` observer, moderator, admin, owner (le pair reçoit `memberRole`), `/gp`, `/_remove`, `/_leave` | ✅ (1 run : https://github.com/MX10-AC2N/simplex-bridge/actions/runs/48730973166, **18 PASS / 0 WARN / 0 FAIL**) |
 | T08 | Stabilité 60 s : 12 RPC sans perte | ✅ |
 | T09 | Flux entrant (63 événements) | ✅ |
 | T13 | Replay du mapping HA sur frames réelles | ✅ |
@@ -38,5 +39,6 @@ La baseline du CLI 7.1.4.0 (`docs/validation-baseline.md`, T01–T14) reste inta
   ils prouvent le protocole, pas le comportement de l'app (lecture d'un vocal, notifications…).
 - **Le CLI ne diffuse un événement qu'à UNE connexion WebSocket** (constat de ce run) : un
   client qui ouvre plusieurs connexions peut en perdre. Le bridge et HA n'en utilisent qu'une.
-- `memberRoleUser` (rôle du bot lui-même) n'a pas encore été capturé en réel.
+- `memberRoleUser` n'a jamais été observé : le membre promu reçoit `memberRole`, et la réponse de l'auteur est `membersRoleUser`.
+- T18 est certifié sur un seul run (18 PASS) ; la référence T01–T17 reste le run 48508188135.
 - Chaque run CI crée une identité de bot neuve (volume détruit) ; la production garde son volume.

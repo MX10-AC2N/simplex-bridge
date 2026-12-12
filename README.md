@@ -63,7 +63,7 @@ optional shared outbox is `simplex-outbox`. Back up `simplex-data` regularly.
 ## Using the Published Image
 
 `docker-compose.yml` runs the image published by this fork, pinned by digest
-(v1.6.1), so no build is involved:
+(v1.7.0), so no build is involved:
 
 ```bash
 docker compose pull

@@ -26,6 +26,7 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 - No certified baseline exists yet for CLI v7.1.5 nor for T15-T17.
 
 ### Fixed
+- `ws-validate.py` T19 (correction du 2026-12-12) : constats réels — id inexistant = `groupMemberNotFound` ; clé de `mentions` absente d'un texte contenant des `@mots` = `invalidMention` ; texte sans `@` : accepté, mention ignorée.
 - `ws-validate.py` T19 : `invalidMention` désigne une clé de `mentions` absente du texte, et non un membre inconnu (run du 2026-12-12) ; le test vérifie maintenant le bon cas et consigne le comportement d'un id inexistant. T19 réel : mentions bot→pair et pair→bot confirmées.
 - `ws-validation.yml` : `actions/checkout` aligné sur le pin des autres workflows (v7.0.1) et `python-version: "3.x"` renseigné (annotations GitHub du run 48730973166). `setup-python` et `upload-artifact` restent en v5.6.0 / v4 : aucun SHA plus récent n'a pu être vérifié depuis la session.
 - T18 validé en réel : 18 PASS / 0 WARN / 0 FAIL (run 48730973166).

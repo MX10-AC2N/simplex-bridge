@@ -5,92 +5,45 @@ All notable changes to MX10-AC2N SimpleX Bridge are documented here.
 
 ## [Unreleased]
 
-### Added
-- `ws-validate.py` T19 : mentions de membres dans un groupe, dans les deux sens (bot→pair : `mentions` + `@nom`, refus `invalidMention` d'un membre inconnu ; pair→bot : `meta.userMention`, nom du bot avec espace écrit `@'nom'`). Syntaxe vérifiée hors-ligne sur le binaire 7.1.5 ; premier run réel à venir. Pair autonome requis (sinon WARN).
-- `ws-validate.py` T18 : le BOT crée un groupe (`/group`), invite le pair autonome (`/_add`), liste les membres (`/_members`), change son rôle (observer, moderator, admin, owner via `/_member role`, vu côté pair en `memberRoleUser`), renomme (`/gp`), retire (`/_remove`) puis quitte (`/_leave`) — les commandes des services HA de gestion de groupe. Pair autonome requis (sinon WARN). Non vérifié en réel tant qu'un run n'a pas tourné ; le test avec démon simulé le couvre.
-- `docs/validation-baseline-7.1.5.md` : baseline CLI 7.1.5 (T01–T17, 17 PASS / 0 WARN / 0 FAIL, 3 runs verts, référence actions/runs/48508188135, pairs autonomes).
-- `ws-validate.py` T17 : la boucle d'attente vide aussi les connexions de commande (run du 2026-12-10 : T12 passe grâce à ce vidage, mais T17 ne l'appliquait pas ; `memberRole` et `deletedMember` étaient pourtant reçus, en retard).
-- `ws-validate.py` : les trames d'événements arrivées sur les connexions de commande (jusque-là jetées par `recv_matching` ou laissées en attente) sont désormais recueillies sans doublon (`add_event`, `drain_ws`) — hypothèse du run du 2026-12-10 : le CLI ne diffuse un événement qu'à une seule connexion, d'où les textes du pair « perdus ». Les compteurs `by_source` du diagnostic le confirmeront.
-- `ws-validate.py` : l'écoute d'événements se reconnecte désormais (sans keepalive) et expose ses compteurs (`LISTENER_STATS`) — le run du 2026-12-10 montre que le démon reçoit les textes du pair (`rcvNew` dans sa base) alors que le test ne les voit pas en événement.
-- `ws-validate.py` T12 : diagnostic `(diag)` — contenu réel (direction, type, statut, texte) des fils du bot et du pair après la fenêtre, pour distinguer « texte du pair jamais livré » de « livré mais événement non vu » (run du 2026-12-09 : pong/messages de groupe/rôle du pair absents côté bot).
+## [v1.7.0] - 2026-12-12
 
-- Validation: T15 (reactions), T16 (voice messages) and T17 (groups) in
-  `tests/ws-validate.py`, per `docs/T15-T17-validation-spec.md`. They observe
-  what the real CLI emits and only assert fields documented by SimpleX
-  (`bots/api/EVENTS.md`); human steps (react, send a voice, invite to a group)
-  run only with `--extra-wait N` (workflow input `extra_wait`), otherwise they
-  are reported as WARN. New options: `--extra-wait`, `--frames-out`,
-  `--voice-dir`, `--voice-dir-daemon`, `--daemon-container`, `--group-steps`.
-  `tests/test-ws-validate-t15-t17.py` checks the test logic against a mock
-  daemon (it does not prove the real CLI accepts the commands).
-- No certified baseline exists yet for CLI v7.1.5 nor for T15-T17.
+Validated against SimpleX CLI 7.1.5: **19 PASS / 0 WARN / 0 FAIL**
+(run 48961880857; baseline in `docs/validation-baseline-7.1.5.md`).
 
 ### Fixed
-- T19 validé en réel : 19 PASS / 0 WARN / 0 FAIL (run 48961880857) ; baseline 7.1.5 complétée (T18, T19).
-- `ws-validate.py` T19 (correction du 2026-12-12) : constats réels — id inexistant = `groupMemberNotFound` ; clé de `mentions` absente d'un texte contenant des `@mots` = `invalidMention` ; texte sans `@` : accepté, mention ignorée.
-- `ws-validate.py` T19 : `invalidMention` désigne une clé de `mentions` absente du texte, et non un membre inconnu (run du 2026-12-12) ; le test vérifie maintenant le bon cas et consigne le comportement d'un id inexistant. T19 réel : mentions bot→pair et pair→bot confirmées.
-- `ws-validation.yml` : `actions/checkout` aligné sur le pin des autres workflows (v7.0.1) et `python-version: "3.x"` renseigné (annotations GitHub du run 48730973166). `setup-python` et `upload-artifact` restent en v5.6.0 / v4 : aucun SHA plus récent n'a pu être vérifié depuis la session.
-- T18 validé en réel : 18 PASS / 0 WARN / 0 FAIL (run 48730973166).
-- `ws-validate.py` T18 : le membre promu reçoit `memberRole` (constat réel, run du 2026-12-10) et la réponse du bot est `membersRoleUser` ; le test attendait `memberRoleUser` à tort (WARN).
 
-- **Received files (voice, images, files) never completed**: the CLI decrypts a
-  download in `/tmp` and renames it into the files folder, which is the separate
-  `simplex-inbox` volume, so `rename(2)` failed with "Invalid cross-device link"
-  (found by T16 on a real CLI 7.1.5 run). The entrypoint now passes
+- **Received files (voice messages, images, files) never completed.** The CLI
+  decrypts a download in `/tmp` and renames it into the files folder, which is the
+  separate `simplex-inbox` volume, so `rename(2)` failed with "Invalid
+  cross-device link" (found by test T16 on a real CLI). The entrypoint now passes
   `--temp-folder $SIMPLEX_FILES_DIR/.tmp` so both are on the same filesystem.
+  **Upgrade needed to receive voice messages and files in Home Assistant.**
 
-- Validation (T12): the ping was sent as soon as the contact appeared, while its
-  connection was still `accepted`, and the CLI rejected it (`contactNotReady`);
-  the error check also read the wrong variable, so the rejection went unnoticed.
-  The ping is now retried for up to 60 s and its error is reported.
-- Validation (T17): a system item (`rcvGroupE2EEInfo`) was taken for a group
-  message; a positive list of user content types is used. A refusal with
-  `groupUserRole` (bot invited as observer) is a WARN, not a FAIL.
-- Validation (T17): the test WebSocket no longer dies on a client keepalive
-  timeout during the long wait (`ping_interval=None`).
-- Validation (T17): the human steps share one window and may be done in any
-  order (sequential windows missed events); the bot joins the group as soon as
-  the invitation arrives.
-- Validation (T16): when a received voice does not complete, the CLI errors
-  (`chatError`) seen meanwhile are reported; `chatError` and file progress
-  events are kept in `--frames-out`.
-- Validation (T15): reaction removal is only observed, never a WARN (the apps
-  limit reactions to 3 per message from a fixed emoji set).
+### Added
+
+- Validation tests for what the Home Assistant integration 2.7.0 relies on, run on a
+  real daemon by `ws-validation.yml`:
+  T15 reactions, T16 voice messages (send and receive), T17 group events,
+  T18 group management by the bot (create, invite, list members, roles
+  observer/moderator/admin/owner, rename, remove, leave) and T19 member mentions
+  (both directions).
+- `ws-validation.yml` runs **without any human**: extra simplex-chat clients play
+  the phone (answer, react, send a voice message, join groups, mention the bot).
+  Manual mode stays available with the `peer: false` input.
+- `docs/validation-baseline-7.1.5.md`: certified baseline for CLI 7.1.5.
 
 ### Changed
 
-- Validation (T17), from the first fully autonomous run: the bot never sees
-  `joinedGroupMember` for another member's arrival (that is the owner's event); it sees
-  `joinedGroupMemberConnecting` then `connectedToGroupMember`, now accepted for the
-  `join` step. The peer waits 20 s after the bot joins before writing, changing the role
-  and removing members (a message sent 3 s after the join and a role change 5 s after
-  never reached the bot, a rename 7 s after did). The T12 "pong" is sent three times
-  (the first one, sent right after the ping arrived, was lost) and its CLI status logged.
-  The `chatError` event seen at the end of runs is the benign `connectionNotFound`
-  emitted when a member's connection is deleted.
+- The test suite reads events from every connection it opens: the CLI delivers each
+  event to **one** WebSocket connection only, so a client opening several can lose
+  events (the bridge and the Home Assistant integration use one).
+- `AGENTS.md` brought in line with the code and the verified wire formats.
 
-- Validation (T17, third and fourth participants): two more simplex-chat clients
-  (`--extra-peer-url`, ports 5227/5228) let the autonomous run also produce
-  `joinedGroupMember` (arrival), `leftMember` (one leaves) and `deletedMember` (the
-  owner removes the other), which a single peer cannot. The bot's own promotion
-  arrives as `memberRoleUser`, now accepted for the role step (a real run saw no
-  `memberRole`). The group text is sent with `/_send #gid json`.
+### Notes
 
-- Validation (autonomous peer): the peer's group commands use ids (`/_add #gid cid`,
-  `/_member role #gid memberId`) instead of a contact name read from the CLI (a real
-  run produced an empty name: "Failed reading: empty"); the T12 auto-reply task is
-  now kept referenced (an unreferenced asyncio task can be garbage-collected and
-  silently stop) and reports any exception; T16 resolves the relative `filePath` of
-  `rcvFileComplete` against `--inbox-dir` to check permissions; the peer's events are
-  written to `--frames-out` (`peer_*`).
-- `ws-validation.yml` runs **without any human**: a second simplex-chat (same binary,
-  extracted from the tested image) plays the phone — it opens the invitation link,
-  answers the ping, reacts, sends a voice message and drives a group (create, add
-  the bot, write, change its role, rename). `ws-validate.py --peer-url`. Manual mode
-  stays available with the `peer: false` input.
-
-- AGENTS.md brought in line with the code (baseline v1.6.1 / CLI 7.1.5,
-  T01-T17, roadmap without multi-profile).
+- `docker-compose.yml` and `templates/simplex-bridge.xml` still pin v1.6.1 by digest;
+  move the pin to v1.7.0 once the image is published (`docker buildx imagetools
+  inspect ghcr.io/mx10-ac2n/simplex-bridge:v1.7.0`).
 
 ## [v1.6.1] - 2026-12-05
 

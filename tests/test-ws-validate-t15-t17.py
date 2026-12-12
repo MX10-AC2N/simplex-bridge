@@ -161,7 +161,9 @@ class Mock:
         elif cmd.startswith("/_send #81 json "):
             composed = json.loads(cmd.split(" json ", 1)[1])[0]
             ments = composed["mentions"]
-            if any(i != 4 for i in ments.values()):
+            txt = composed["msgContent"]["text"]
+            if any(i != 4 for i in ments.values()) or any(
+                    f"@{k}" not in txt and f"@'{k}'" not in txt for k in ments):
                 await self.reply(ws, cid, {"type": "chatCmdError", "chatError": {
                     "type": "errorStore", "storeError": {"type": "invalidMention"}}})
             else:

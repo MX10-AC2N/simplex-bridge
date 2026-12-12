@@ -2477,7 +2477,7 @@ async def test_t18_group_management(results):
 # ================================================================ T19 : mentions de membres
 # Syntaxe (CLI 7.1.5, vérifiée hors-ligne puis ici) : le texte contient `@nom` (ou
 # `@'nom avec espaces'`) et ComposedMessage.mentions associe ce nom au groupMemberId.
-# Une clé de `mentions` absente du texte est refusée (errorStore invalidMention). Le destinataire voit
+# Une clé de `mentions` absente d'un texte qui contient des @mots -> invalidMention ; id inexistant -> groupMemberNotFound. Le destinataire voit
 # `chatItem.mentions` et `meta.userMention == true` quand c'est lui qui est cité.
 
 T19_GROUP = "t19groupe"
@@ -2569,17 +2569,18 @@ async def test_t19_mentions(results):
                 flag = as_dict(ci.get("meta")).get("userMention")
                 (oks if flag is True else warns).append(
                     f"bot→pair : le pair reçoit mentions={list(ci['mentions'])}, meta.userMention={flag}")
-        # 2. refus : une clé de `mentions` absente du texte est rejetée (invalidMention) ;
-        #    un groupMemberId inexistant avec `@nom` dans le texte : on consigne simplement le comportement
-        data, _ = await rpc(ws, mention_cmd(f"#{gid}", "salut sans mention", {"fantome": gmid}))
+        # 2. refus (constats CLI 7.1.5) : si le texte contient un @mot, chaque clé de `mentions`
+        #    doit y figurer sinon invalidMention ; un groupMemberId inexistant -> groupMemberNotFound.
+        data, _ = await rpc(ws, mention_cmd(f"#{gid}", "@autre salut", {"fantome": gmid}))
         if data is not None and is_chat_error(data) and "invalidMention" in json.dumps(data):
-            oks.append("mention absente du texte : refusée (invalidMention)")
+            oks.append("clé de mention absente du texte (@autre présent) : refusée (invalidMention)")
         else:
-            warns.append("mention absente du texte : pas refusée avec invalidMention")
+            warns.append("clé de mention absente du texte : pas refusée avec invalidMention")
         data, _ = await rpc(ws, mention_cmd(f"#{gid}", "@fantome salut", {"fantome": 99999}))
-        outcome = (chat_error_message(data) if data and is_chat_error(data)
-                   else f"acceptée ({resp_obj(data).get('type')})") if data else "pas de réponse"
-        oks.append(f"membre inexistant (id 99999) avec @nom dans le texte : {outcome} — les services HA résolvent donc eux-mêmes les noms")
+        if data is not None and is_chat_error(data) and "groupMemberNotFound" in json.dumps(data):
+            oks.append("membre inexistant (id 99999) : refusé (groupMemberNotFound)")
+        else:
+            warns.append("membre inexistant : pas refusé avec groupMemberNotFound")
         # 3. pair -> bot : le pair cite le bot ; le bot doit voir userMention
         try:
             resp = await PEER.cmd(f"/_members #{pgid}")

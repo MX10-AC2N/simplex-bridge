@@ -423,7 +423,7 @@ du 2026-11-23, SimpleX CLI 7.1.4.0 / simplexmq 7.1.0.18, `websockets` 17.4.
 Run immuable de référence :
 https://github.com/MX10-AC2N/simplex-bridge/actions/runs/45246557568
 
-CLI 7.1.5 (T01–T17) : **[17 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** (2026-12-10, pairs autonomes), 3 runs verts.
+CLI 7.1.5 (T01–T19) : **[19 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** (dernier run 2026-12-12, pairs autonomes) ; T01–T17 certifiés sur 3 runs verts, T18 et T19 sur un run chacun.
 
 Run de référence : https://github.com/MX10-AC2N/simplex-bridge/actions/runs/48508188135
 

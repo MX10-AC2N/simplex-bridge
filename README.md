@@ -412,7 +412,7 @@ in an older "SimpleX Bridge" thread from a previous run.
 **Baseline: [12 PASS / 1 WARN / 0 FAIL](docs/validation-baseline.md)** — run
 dated 2026-11-23, SimpleX CLI 7.1.4.0 / simplexmq 7.1.0.18, `websockets` 17.4.
 
-CLI 7.1.5 (T01–T17): **[17 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** (2026-12-10, autonomous peers), 3 green runs.
+CLI 7.1.5 (T01–T19): **[19 PASS / 0 WARN / 0 FAIL](docs/validation-baseline-7.1.5.md)** (latest run 2026-12-12, autonomous peers); T01–T17 certified on 3 green runs, T18 and T19 on one run each.
 
 Reference run: https://github.com/MX10-AC2N/simplex-bridge/actions/runs/48508188135
 
